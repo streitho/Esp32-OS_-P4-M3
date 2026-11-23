@@ -1,0 +1,38 @@
+name: Build JC4880P443C Firmware
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.4.2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set ESP32-P4 target and build
+        run: |
+          idf.py set-target esp32p4
+          idf.py build
+
+      - name: Create single merged flashable binary
+        run: |
+          cd build
+          esptool.py --chip esp32p4 merge_bin \
+            -o jc4880p443c_starter_merged.bin \
+            @flash_args
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jc4880p443c-firmware
+          path: |
+            build/jc4880p443c_starter_merged.bin
+            build/jc4880p443c_starter.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin

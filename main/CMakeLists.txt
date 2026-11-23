@@ -1,0 +1,13 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "board_i2c.c"
+        "board_display.c"
+        "board_audio.c"
+        "board_sdcard.c"
+        "board_wifi.c"
+        "remote_display.c"
+        "ui_dashboard.c"
+    INCLUDE_DIRS
+        "."
+)
