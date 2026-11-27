@@ -19,6 +19,7 @@ jobs:
         shell: bash
         run: |
           source /opt/esp/idf/export.sh
+          pip install -q -U idf-component-manager
           idf.py set-target esp32p4
           idf.py build
           cd build
