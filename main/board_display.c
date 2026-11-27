@@ -175,7 +175,7 @@ esp_err_t board_display_init(lv_display_t **out_disp)
         .bus_id = 0,
         .num_data_lanes = BOARD_LCD_DSI_LANES,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
-        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_PLL_F20M,
+        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT,
 #else
         .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
 #endif
