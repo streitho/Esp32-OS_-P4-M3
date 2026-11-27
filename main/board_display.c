@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 #include "driver/ledc.h"
 #include "esp_check.h"
+#include "esp_idf_version.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -173,7 +174,11 @@ esp_err_t board_display_init(lv_display_t **out_disp)
     const esp_lcd_dsi_bus_config_t bus_cfg = {
         .bus_id = 0,
         .num_data_lanes = BOARD_LCD_DSI_LANES,
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_PLL_F20M,
+#else
         .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+#endif
         .lane_bit_rate_mbps = BOARD_LCD_DSI_LANE_BITRATE_MBPS,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_cfg, &dsi_bus), TAG, "DSI bus init failed");
