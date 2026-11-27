@@ -132,7 +132,7 @@ class TermuxUsbSerial:
         self.lib.libusb_get_device_descriptor(self.dev, ctypes.byref(desc))
         self.vid = desc.idVendor
         self.pid = desc.idProduct
-        print(f"[termux-usb] Opened USB device VID=0x{self.vid:04X} PID=0x{self.pid:04X} (fd={fd})")
+        print(f"[termux-usb] Opened USB device VID=0x{self.vid:04X} PID=0x{self.pid:04X} (fd={fd})", file=sys.stderr, flush=True)
 
         self.ctrl_intf = 0
         self.data_intf = 0
@@ -147,6 +147,13 @@ class TermuxUsbSerial:
         self.portstr = self.port
         self.name = self.port
         self.is_open = True
+        self.bytesize = serial.EIGHTBITS
+        self.parity = serial.PARITY_NONE
+        self.stopbits = serial.STOPBITS_ONE
+        self.xonxoff = False
+        self.rtscts = False
+        self.dsrdtr = False
+        self.exclusive = None
         self._baudrate = baudrate
         self._timeout = timeout
         self._write_timeout = 5.0
@@ -154,6 +161,7 @@ class TermuxUsbSerial:
         self._rts = False
         self._rx_buf = bytearray()
         self._rx_lock = threading.Lock()
+        self._rx_cond = threading.Condition(self._rx_lock)
         self._stop_rx = False
 
         self._init_chip()
@@ -252,7 +260,7 @@ class TermuxUsbSerial:
                 claimed.add(iface)
 
         print(f"[termux-usb] Driver={self.driver} ctrl={self.ctrl_intf} data={self.data_intf} "
-              f"IN=0x{self.ep_in:02X} OUT=0x{self.ep_out:02X} maxpkt={self.max_pkt}")
+              f"IN=0x{self.ep_in:02X} OUT=0x{self.ep_out:02X} maxpkt={self.max_pkt}", file=sys.stderr, flush=True)
 
     def _ctrl(self, bmReqType, bReq, wVal, wIdx, data=b""):
         buf = ctypes.create_string_buffer(data, len(data)) if data else None
@@ -335,6 +343,11 @@ class TermuxUsbSerial:
     def setRTS(self, val: bool):
         self.rts = val
 
+    def setDTRandRTS(self, dtr: bool = False, rts: bool = False):
+        self._dtr = bool(dtr)
+        self._rts = bool(rts)
+        self._update_modem_lines()
+
     @property
     def timeout(self):
         return self._timeout
@@ -352,26 +365,27 @@ class TermuxUsbSerial:
         self._write_timeout = val
 
     def _rx_loop(self):
-        buf = (ctypes.c_ubyte * 4096)()
+        buf = (ctypes.c_ubyte * 512)()
         transferred = ctypes.c_int(0)
         while not self._stop_rx:
+            transferred.value = 0
             rc = self.lib.libusb_bulk_transfer(
-                self.handle, self.ep_in, buf, len(buf), ctypes.byref(transferred), 50
+                self.handle, self.ep_in, buf, len(buf), ctypes.byref(transferred), 15
             )
             n = transferred.value
             if rc in (0, LIBUSB_ERROR_TIMEOUT) and n > 0:
                 chunk = bytes(buf[:n])
                 if self.driver == "ftdi" and len(chunk) >= 2:
-                    # Strip 2-byte FTDI status header per packet
                     stripped = bytearray()
                     for off in range(0, len(chunk), self.max_pkt):
                         stripped.extend(chunk[off + 2 : off + self.max_pkt])
                     chunk = bytes(stripped)
                 if chunk:
-                    with self._rx_lock:
+                    with self._rx_cond:
                         self._rx_buf.extend(chunk)
+                        self._rx_cond.notify_all()
             elif rc not in (0, LIBUSB_ERROR_TIMEOUT):
-                time.sleep(0.01)
+                time.sleep(0.005)
 
     @property
     def in_waiting(self):
@@ -382,19 +396,21 @@ class TermuxUsbSerial:
         return self.in_waiting
 
     def read(self, size: int = 1) -> bytes:
-        deadline = None if self._timeout is None else (time.monotonic() + self._timeout)
-        while True:
-            with self._rx_lock:
-                if len(self._rx_buf) >= size:
-                    out = bytes(self._rx_buf[:size])
-                    del self._rx_buf[:size]
-                    return out
-            if deadline is not None and time.monotonic() >= deadline:
-                with self._rx_lock:
-                    out = bytes(self._rx_buf[:size])
-                    del self._rx_buf[: len(out)]
-                    return out
-            time.sleep(0.002)
+        if size <= 0:
+            return b""
+        deadline = None if self._timeout is None else (time.monotonic() + float(self._timeout))
+        with self._rx_cond:
+            while len(self._rx_buf) < size:
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._rx_cond.wait(timeout=rem)
+                else:
+                    self._rx_cond.wait(timeout=0.1)
+            out = bytes(self._rx_buf[:size])
+            del self._rx_buf[: len(out)]
+            return out
 
     def write(self, data: bytes) -> int:
         if isinstance(data, memoryview):
@@ -411,6 +427,12 @@ class TermuxUsbSerial:
             if rc != 0 and transferred.value == 0:
                 raise serial.SerialException(f"USB bulk write failed: rc={rc}")
             total += transferred.value
+        # Send ZLP if total is exact multiple of max_pkt on CDC-ACM
+        if self.driver == "cdc" and total > 0 and (total % self.max_pkt) == 0:
+            transferred = ctypes.c_int(0)
+            self.lib.libusb_bulk_transfer(
+                self.handle, self.ep_out, None, 0, ctypes.byref(transferred), 500
+            )
         return total
 
     def flush(self):
@@ -429,6 +451,25 @@ class TermuxUsbSerial:
     def reset_output_buffer(self):
         pass
 
+    def open(self):
+        self.is_open = True
+
+    def isOpen(self):
+        return self.is_open
+
+    def set_buffer_size(self, rx_size=4096, tx_size=4096):
+        pass
+
+    @property
+    def out_waiting(self):
+        return 0
+
+    def read_all(self):
+        with self._rx_lock:
+            out = bytes(self._rx_buf)
+            self._rx_buf.clear()
+            return out
+
     def close(self):
         self._stop_rx = True
         self.is_open = False
@@ -440,30 +481,54 @@ def main():
     ap.add_argument("--baud", default="460800")
     ap.add_argument("--bin", default=None, help="Merged binary to flash at 0x0")
     ap.add_argument("--probe", action="store_true", help="Only probe chip_id & flash_id")
-    ap.add_argument("fd", type=int, help="USB file descriptor passed by termux-usb -e")
+    ap.add_argument("--monitor", type=float, default=0.0, help="Reset and read serial boot log for N seconds")
+    ap.add_argument("--trace", action="store_true", help="Enable esptool packet trace")
+    ap.add_argument("fd", nargs="?", type=int, default=None, help="USB file descriptor passed by termux-usb -e")
     args = ap.parse_args()
 
-    usb_ser = TermuxUsbSerial(args.fd, baudrate=115200, timeout=1.0)
+    # termux-usb swallows or buffers stdout in some invocations; mirror to stderr
+    sys.stdout = sys.stderr
 
-    # Hook pySerial so esptool uses our live libusb handle
+    fd = args.fd if args.fd is not None else int(os.environ.get("TERMUX_USB_FD", "-1"))
+    if fd < 0:
+        raise RuntimeError("No USB FD provided (run via termux-usb -r -e ...)")
+
+    usb_ser = TermuxUsbSerial(fd, baudrate=115200, timeout=1.0)
+
+    # Hook pySerial & esptool ResetStrategy so esptool uses our live libusb handle
     serial.serial_for_url = lambda *a, **kw: usb_ser
     serial.Serial = lambda *a, **kw: usb_ser
+    import esptool.reset as esp_reset
+    esp_reset.ResetStrategy._setDTRandRTS = lambda self, dtr=False, rts=False: self.port.setDTRandRTS(dtr, rts)
 
     try:
+        if args.monitor > 0:
+            usb_ser.setDTRandRTS(False, True)
+            time.sleep(0.08)
+            usb_ser.setDTRandRTS(False, False)
+            end_t = time.monotonic() + args.monitor
+            usb_ser.timeout = 0.2
+            while time.monotonic() < end_t:
+                data = usb_ser.read(512)
+                if data:
+                    sys.stderr.write(data.decode("utf-8", errors="replace"))
+                    sys.stderr.flush()
+            return
+        before_mode = "usb_reset" if (usb_ser.vid == 0x303A and usb_ser.pid == 0x1001) else "default_reset"
+        common = ["--chip", args.chip, "--port", usb_ser.port, "--before", before_mode]
+        if args.trace:
+            common = ["--trace"] + common
         if args.probe or not args.bin:
-            esptool.main(["--chip", args.chip, "--port", usb_ser.port, "flash_id"])
+            esptool.main(common + ["flash_id"])
         else:
-            esptool.main([
-                "--chip", args.chip,
-                "--port", usb_ser.port,
+            esptool.main(common + [
                 "--baud", str(args.baud),
-                "--before", "default_reset",
                 "--after", "hard_reset",
                 "write_flash",
                 "-z",
-                "--flash_mode", "dio",
-                "--flash_freq", "80m",
-                "--flash_size", "16MB",
+                "--flash_mode", "keep",
+                "--flash_freq", "keep",
+                "--flash_size", "keep",
                 "0x0", args.bin,
             ])
     finally:
