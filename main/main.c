@@ -11,10 +11,31 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "app_main";
+
+static void bg_peripherals_task(void *arg)
+{
+    (void)arg;
+
+    /* Probe MIPI-CSI camera sensor (non-fatal if no camera ribbon attached) */
+    (void)board_camera_init();
+
+    /* Wi-Fi 6 + BLE via ESP32-C6 co-processor (ESP-Hosted SDIO Slot 1).
+     * Runs asynchronously so UI/Audio/SD/TTS/STT are never blocked by C6 handshake. */
+    if (board_wifi_init() != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi (ESP32-C6) init failed (non-fatal — verify C6 ESP-Hosted firmware)");
+    }
+    if (board_ble_init() != ESP_OK) {
+        ESP_LOGW(TAG, "BLE (ESP32-C6 NimBLE VHCI) init failed (non-fatal)");
+    }
+
+    vTaskDelete(NULL);
+}
 
 void app_main(void)
 {
@@ -41,30 +62,21 @@ void app_main(void)
         ESP_LOGW(TAG, "Audio codec init failed (non-fatal)");
     }
 
-    /* 5. microSD (4-bit SDMMC + LDO ch4) — must mount before loading SD speech models */
+    /* 5. microSD (4-bit SDMMC Slot 0 + LDO ch4) — mount before loading SD speech models */
     (void)board_sdcard_mount();
 
     /* 6. Offline SD-Card Speech Engines (TTS & STT: Swiss German, German, English) */
     (void)tts_engine_init();
     (void)stt_engine_init();
 
-    /* 7. Wi-Fi 6 + BLE via ESP32-C6 co-processor (ESP-Hosted SDIO) */
-    if (board_wifi_init() != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi (ESP32-C6) init failed (non-fatal — verify C6 ESP-Hosted firmware)");
-    }
-    if (board_ble_init() != ESP_OK) {
-        ESP_LOGW(TAG, "BLE (ESP32-C6 NimBLE VHCI) init failed (non-fatal)");
-    }
-
-    /* 8. Probe MIPI-CSI camera sensor (non-fatal if no camera plugged in) */
-    (void)board_camera_init();
-
-    /* 9. Build tabbed LVGL 9 dashboard & turn on backlight */
+    /* 7. Build tabbed LVGL 9 dashboard & turn on backlight immediately (~1.6s from boot) */
     if (board_display_lock(2000)) {
         ui_dashboard_create(disp);
         board_display_unlock();
     }
     ESP_ERROR_CHECK(board_display_set_brightness(CONFIG_STARTER_DEFAULT_BRIGHTNESS));
+    ESP_LOGI(TAG, "JC4880P443C (JC-ESP32P4-M3 32MB PSRAM / 16MB Flash) UI live!");
 
-    ESP_LOGI(TAG, "JC4880P443C (JC-ESP32P4-M3 32MB PSRAM / 16MB Flash) firmware running");
+    /* 8. Bring up Camera, Wi-Fi 6 & BLE asynchronously on Core 1 */
+    xTaskCreatePinnedToCore(bg_peripherals_task, "bg_periph", 8192, NULL, 4, NULL, 1);
 }
