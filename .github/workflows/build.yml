@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build ESP32-P4 firmware in ESP-IDF v5.5.6 container
+      - name: Build ESP32-P4 firmware and SD-card TTS models in ESP-IDF v5.5.6
         run: |
           docker run --rm -v "$PWD:/project" -w /project espressif/idf:v5.5.6 bash -lc '
             set -e
@@ -29,11 +29,10 @@ jobs:
             esptool.py --chip esp32p4 merge_bin \
               -o jc4880p443c_starter_merged.bin \
               @flash_args
+            cd /project
+            python3 tools/build_tts_models.py --out build/sdcard_models
+            chmod -R a+rX build
           '
-
-      - name: Build ready-to-copy SD-card TTS models (gsw, de, en)
-        run: |
-          python3 tools/build_tts_models.py --out build/sdcard_models
 
       - name: Upload firmware & SD-card speech models
         uses: actions/upload-artifact@v4
