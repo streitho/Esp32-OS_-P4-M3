@@ -8,26 +8,30 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:v5.5.6
 
     steps:
+      - name: Free runner disk space for ESP-IDF v5.5.6 container
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build ESP32-P4 firmware and create merged flashable binary
-        shell: bash
+      - name: Build ESP32-P4 firmware in ESP-IDF v5.5.6 container
         run: |
-          source /opt/esp/idf/export.sh
-          idf.py set-target esp32p4
-          idf.py build
-          cd build
-          esptool.py --chip esp32p4 merge_bin \
-            -o jc4880p443c_starter_merged.bin \
-            @flash_args
+          docker run --rm -v "$PWD:/project" -w /project espressif/idf:v5.5.6 bash -lc '
+            set -e
+            source /opt/esp/idf/export.sh
+            idf.py set-target esp32p4
+            idf.py build
+            cd build
+            esptool.py --chip esp32p4 merge_bin \
+              -o jc4880p443c_starter_merged.bin \
+              @flash_args
+          '
 
       - name: Build ready-to-copy SD-card TTS models (gsw, de, en)
-        shell: bash
         run: |
           python3 tools/build_tts_models.py --out build/sdcard_models
 
