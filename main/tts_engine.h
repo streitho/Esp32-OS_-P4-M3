@@ -95,7 +95,7 @@ typedef struct __attribute__((packed)) {
 
 esp_err_t tts_engine_init(void);
 
-/* Scans /sdcard/models/tts/*.p4tts and populates list */
+// Scans /sdcard/models/tts/*.p4tts and populates list
 size_t tts_engine_scan_sd_models(tts_model_info_t *out_list, size_t max_items);
 
 /* Loads a .p4tts model file from SD card into PSRAM; falls back to built-in if unavailable */

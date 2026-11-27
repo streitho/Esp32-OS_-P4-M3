@@ -153,7 +153,7 @@ static esp_err_t init_gt911_touch(lv_display_t *disp)
     lv_indev_t *indev = lvgl_port_add_touch(&lv_touch_cfg);
     ESP_RETURN_ON_FALSE(indev != NULL, ESP_FAIL, TAG, "lvgl_port_add_touch failed");
 
-    ESP_LOGI(TAG, "GT911 touch initialized (addr 0x%02X)", tp_io_cfg.dev_addr);
+    ESP_LOGI(TAG, "GT911 touch initialized (addr 0x%02lX)", (unsigned long)tp_io_cfg.dev_addr);
     return ESP_OK;
 }
 
