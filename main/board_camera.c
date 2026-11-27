@@ -25,6 +25,9 @@
 #include "linux/videodev2.h"
 #include "esp_video_device.h"
 #include "esp_video_init.h"
+#ifndef MAP_FAILED
+#define MAP_FAILED ((void *)-1)
+#endif
 #endif
 
 static const char *TAG = "board_camera";
@@ -260,7 +263,7 @@ static void camera_capture_task(void *arg)
         if (ioctl(fd, VIDIOC_QUERYBUF, &b) < 0) break;
         bufs[i].length = b.length;
         bufs[i].start = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, b.m.offset);
-        if (bufs[i].start == MAP_FAILED) {
+        if (!bufs[i].start || bufs[i].start == MAP_FAILED) {
             bufs[i].start = NULL;
             break;
         }

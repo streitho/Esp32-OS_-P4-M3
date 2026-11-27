@@ -131,9 +131,9 @@ static const tts_phoneme_def_t s_builtin_phonemes[PH_COUNT] = {
  * Built-in Lexicons (Swiss German, German, English) for instant out-of-box TTS
  * ============================================================================ */
 static const tts_lex_entry_t s_lex_gsw[] = {
-    {"gr\xc3\xbcezi", 7, {PH_G, PH_R, PH_UE, PH_SCHWA, PH_T, PH_S, PH_I}},
+    {"gr\xc3\xbc" "ezi", 7, {PH_G, PH_R, PH_UE, PH_SCHWA, PH_T, PH_S, PH_I}},
     {"gruezi",        7, {PH_G, PH_R, PH_UE, PH_SCHWA, PH_T, PH_S, PH_I}},
-    {"gr\xc3\xbcessech", 7, {PH_G, PH_R, PH_UE, PH_SCHWA, PH_S, PH_SCHWA, PH_CH_VEL}},
+    {"gr\xc3\xbc" "essech", 7, {PH_G, PH_R, PH_UE, PH_SCHWA, PH_S, PH_SCHWA, PH_CH_VEL}},
     {"hoi",           3, {PH_H, PH_O, PH_I}},
     {"sali",          4, {PH_S, PH_A, PH_L, PH_I}},
     {"sal\xc3\xbc",   4, {PH_S, PH_A, PH_L, PH_UE}},
@@ -151,7 +151,7 @@ static const tts_lex_entry_t s_lex_gsw[] = {
     {"widerluege",   10, {PH_V, PH_I, PH_D, PH_SCHWA, PH_R, PH_L, PH_U, PH_SCHWA, PH_G, PH_SCHWA}},
     {"gahts",         5, {PH_G, PH_AA, PH_T, PH_S, PH_SIL}},
     {"isch",          2, {PH_I, PH_SH}},
-    {"n\xc3\xb6d",    3, {PH_N, PH_OE, PH_D}},
+    {"n\xc3\xb6" "d",    3, {PH_N, PH_OE, PH_D}},
     {"n\xc3\xbct",    3, {PH_N, PH_UE, PH_T}},
     {"chli",          4, {PH_CH_VEL, PH_L, PH_II, PH_SIL}},
     {"esp32",         8, {PH_EE, PH_E, PH_S, PH_P, PH_EE, PH_D, PH_R, PH_UE}},
@@ -378,8 +378,8 @@ size_t tts_engine_scan_sd_models(tts_model_info_t *out_list, size_t max_items)
         if (!ext || strcmp(ext, ".p4tts") != 0) {
             continue;
         }
-        char full[128];
-        snprintf(full, sizeof(full), "%s/%s", BOARD_SD_TTS_MODEL_DIR, ent->d_name);
+        char full[300];
+        snprintf(full, sizeof(full), "%s/%.255s", BOARD_SD_TTS_MODEL_DIR, ent->d_name);
         FILE *f = fopen(full, "rb");
         if (!f) continue;
 
@@ -588,7 +588,7 @@ static void word_to_phonemes(const char *word, uint8_t *seq, size_t *len, size_t
 
     /* Digits 0..9 spoken in active language */
     if (strlen(word) == 1 && word[0] >= '0' && word[0] <= '9') {
-        static const char *digits_gsw[10] = {"null","eis","zwei","dr\xc3\xbc","vier","f\xc3\xb6if","s\xc3\xa4chs","sibe","acht","n\xc3\xbcn"};
+        static const char *digits_gsw[10] = {"null","eis","zwei","dr\xc3\xbc","vier","f\xc3\xb6if","s\xc3\xa4" "chs","sibe","acht","n\xc3\xbcn"};
         static const char *digits_de[10]  = {"null","eins","zwei","drei","vier","f\xc3\xbcnf","sechs","sieben","acht","neun"};
         static const char *digits_en[10]  = {"zero","one","two","three","four","five","six","seven","eight","nine"};
         int d = word[0] - '0';
@@ -647,7 +647,7 @@ static void word_to_phonemes(const char *word, uint8_t *seq, size_t *len, size_t
                 continue;
             }
             /* Swiss German diphthongs: üe, ue, ie */
-            if (s_cfg.lang == TTS_LANG_GSW && match_str(p, "\xc3\xbce")) {
+            if (s_cfg.lang == TTS_LANG_GSW && match_str(p, "\xc3\xbc" "e")) {
                 append_ph(seq, len, max_len, PH_UE); append_ph(seq, len, max_len, PH_SCHWA); i += 3; continue;
             }
             if (s_cfg.lang == TTS_LANG_GSW && match_str(p, "ue")) {

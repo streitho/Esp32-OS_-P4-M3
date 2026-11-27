@@ -264,7 +264,7 @@ static void on_lang_changed(lv_event_t *e)
 
     if (s_tts_ta) {
         if (lang == TTS_LANG_GSW) {
-            lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbcezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
+            lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbc" "ezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
         } else if (lang == TTS_LANG_DE) {
             lv_textarea_set_text(s_tts_ta, "Hallo Welt! Die deutsche Sprachausgabe ist bereit.");
         } else {
@@ -828,12 +828,12 @@ static void build_speech_tab(lv_obj_t *tab)
     s_tts_ta = lv_textarea_create(tcard);
     lv_obj_set_width(s_tts_ta, LV_PCT(100));
     lv_obj_set_height(s_tts_ta, 74);
-    lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbcezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
+    lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbc" "ezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
     lv_obj_add_event_cb(s_tts_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
     /* Quick test chips */
     lv_obj_t *qrow = create_row(tcard);
-    static const char *k_q1 = "Gr\xc3\xbcezi mitenand! Wie gahts?";
+    static const char *k_q1 = "Gr\xc3\xbc" "ezi mitenand! Wie gahts?";
     static const char *k_q2 = "Chuchich\xc3\xa4schtli us Z\xc3\xbcri";
     static const char *k_q3 = "Guten Morgen, alles bereit.";
     static const char *k_q4 = "Hello ESP32 P4 speech ready.";
@@ -841,7 +841,7 @@ static void build_speech_tab(lv_obj_t *tab)
     lv_obj_t *b1 = lv_button_create(qrow);
     lv_obj_set_style_bg_color(b1, lv_color_hex(0x263147), 0);
     lv_obj_add_event_cb(b1, on_quick_phrase_clicked, LV_EVENT_CLICKED, (void *)k_q1);
-    lv_label_set_text(lv_label_create(b1), "Gr\xc3\xbcezi");
+    lv_label_set_text(lv_label_create(b1), "Gr\xc3\xbc" "ezi");
 
     lv_obj_t *b2 = lv_button_create(qrow);
     lv_obj_set_style_bg_color(b2, lv_color_hex(0x263147), 0);

@@ -456,8 +456,8 @@ size_t stt_engine_scan_sd_models(stt_model_info_t *out_list, size_t max_items)
         const char *ext = strrchr(ent->d_name, '.');
         if (!ext || strcmp(ext, ".p4stt") != 0) continue;
 
-        char full[128];
-        snprintf(full, sizeof(full), "%s/%s", BOARD_SD_STT_MODEL_DIR, ent->d_name);
+        char full[300];
+        snprintf(full, sizeof(full), "%s/%.255s", BOARD_SD_STT_MODEL_DIR, ent->d_name);
         FILE *f = fopen(full, "rb");
         if (!f) continue;
 
