@@ -5,10 +5,10 @@
 #include "driver/i2s_std.h"
 
 /* ============================================================================
- * Guition JC4880P443C_I_W Hardware Pinout (ESP32-P4 + ESP32-C6)
+ * Guition JC4880P443C_I_W Hardware Pinout (JC-ESP32P4-M3: 32MB PSRAM, 16MB Flash)
  * ============================================================================ */
 
-/* Shared I2C Bus (GT911 Touch + ES8311 Audio Codec) */
+/* Shared I2C Bus (GT911 Touch + ES8311 Audio Codec + MIPI-CSI Camera SCCB) */
 #define BOARD_I2C_PORT                  I2C_NUM_0
 #define BOARD_I2C_SDA_GPIO              GPIO_NUM_7
 #define BOARD_I2C_SCL_GPIO              GPIO_NUM_8
@@ -29,7 +29,12 @@
 #define BOARD_TOUCH_RST_GPIO            GPIO_NUM_NC
 #define BOARD_TOUCH_INT_GPIO            GPIO_NUM_NC
 
-/* Audio: ES8311 Codec (I2C 0x18) + NS4150 Power Amplifier */
+/* MIPI-CSI Camera: 15-pin FPC (OV02C10 / SC2336 / OV5647 on shared I2C SCCB) */
+#define BOARD_CAM_SCCB_FREQ_HZ          400000
+#define BOARD_CAM_RST_GPIO              GPIO_NUM_NC
+#define BOARD_CAM_PWDN_GPIO             GPIO_NUM_NC
+
+/* Audio: ES8311 Codec (I2C 0x18, speaker + onboard mic) + NS4150 Power Amplifier */
 #define BOARD_I2S_PORT                  I2S_NUM_0
 #define BOARD_I2S_MCLK_GPIO             GPIO_NUM_13
 #define BOARD_I2S_SCLK_GPIO             GPIO_NUM_12
@@ -41,6 +46,10 @@
 /* microSD: 4-bit SDMMC Slot 0 + On-chip LDO Channel 4 (3.3V) */
 #define BOARD_SD_LDO_CHAN               4
 #define BOARD_SD_MOUNT_POINT            "/sdcard"
+#define BOARD_SD_TTS_MODEL_DIR          "/sdcard/models/tts"
+#define BOARD_SD_STT_MODEL_DIR          "/sdcard/models/stt"
+#define BOARD_SD_RECORDINGS_DIR         "/sdcard/recordings"
+#define BOARD_SD_CAPTURES_DIR           "/sdcard/captures"
 #define BOARD_SD_CLK_GPIO               GPIO_NUM_43
 #define BOARD_SD_CMD_GPIO               GPIO_NUM_44
 #define BOARD_SD_D0_GPIO                GPIO_NUM_39

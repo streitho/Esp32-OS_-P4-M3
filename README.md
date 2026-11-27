@@ -1,65 +1,90 @@
-# Guition JC4880P443C Full-Board Starter (ESP-IDF + LVGL 9)
+# Guition JC4880P443C (JC-ESP32P4-M3) Voice & Vision Firmware (ESP-IDF + LVGL 9)
 
-Ready-to-build **ESP-IDF (v5.4+ / v5.5) + LVGL v9** starter project for the **Guition JC4880P443C** (`JC4880P443C_I_W`, 4.3" 480×800 IPS ESP32-P4 + ESP32-C6).
+Full-featured **ESP-IDF (v5.4.2+) + LVGL v9** firmware for the **Guition JC4880P443C** (`JC-ESP32P4-M3` module with **32 MB PSRAM** + **16 MB QIO Flash** + **ESP32-C6** wireless co-processor).
 
-## Included Peripherals & Modes
+## Included Subsystems
 
-| Subsystem | Hardware | Pinout / Config |
+| Subsystem | Hardware | Features & Pinout |
 |---|---|---|
-| **Display** | 4.3" 480×800 IPS **ST7701S** (2-lane MIPI-DSI) | RST=`GPIO5`, Backlight PWM=`GPIO23`, MIPI PHY=`LDO ch3 @ 2.5V`, custom vendor init table |
-| **Touch** | **GT911** capacitive multi-touch | Shared I²C `SDA=GPIO7`, `SCL=GPIO8` (auto-probes `0x5D` and `0x14`) |
-| **Audio** | **ES8311** codec + **NS4150** speaker amp | I²C `0x18`, `MCLK=13`, `SCLK=12`, `LCLK=10`, `DOUT=9`, `DIN=48`, `PA=GPIO11` |
-| **microSD** | 4-bit SDMMC Slot 0 (FAT32 at `/sdcard`) | `CLK=43`, `CMD=44`, `D0..D3=39..42`, `TF_VCC=LDO ch4 @ 3.3V` |
-| **Wi-Fi 6** | **ESP32-C6** via ESP-Hosted SDIO Slot 1 | `CMD=19`, `CLK=18`, `D0..D3=14..17`, `RESET=GPIO54` |
+| **Display & Touch** | 4.3" 480×800 IPS **ST7701S** (2-lane MIPI-DSI) + **GT911** | Tabbed LVGL 9 UI (`Speech`, `Cam`, `Linux`, `Net`, `Sys`), PPA accel, `RST=GPIO5`, `BL=GPIO23`, `I2C SDA=7 / SCL=8` |
+| **Offline TTS (SD Card)** | **ES8311** + **NS4150** + **32 MB PSRAM** | **Swiss German (`gsw`)**, **German (`de`)**, **English (`en`)** `.p4tts` models loaded from `/sdcard/models/tts/` into PSRAM (4-formant Klatt DSP + optional baked PCM word/diphone units + built-in fallback) |
+| **Offline STT (SD Card)** | **ES8311** onboard mic (`16 kHz`) + **32 MB PSRAM** | Real-time VAD + live VU meter + 512-pt FFT / 26 Mel / 13 CMVN-MFCC + Sakoe-Chiba DTW recognizer loaded from `/sdcard/models/stt/<lang>.p4stt` + **touchscreen Enroll Phrase** |
+| **LAN Neural Speech Bridge** | Optional Wi-Fi toggle (`host_streamer/speech_server.py`) | Unconstrained **Whisper** (incl. Swiss German) STT + neural `edge-tts` (`de-CH-LeniNeural` / `de-DE` / `en-US`) / Piper TTS over local Wi-Fi |
+| **MIPI-CSI Camera** | 15-pin MIPI-CSI (**OV02C10** / **SC2336** / **OV5647**) | `esp_video` V4L2 capture on shared I²C, live LVGL preview, ESP32-P4 HW JPEG snapshots to `/sdcard/captures/`, and HTTP MJPEG stream at `http://<ip>:8080/stream` |
+| **Wi-Fi 6 & BLE** | **ESP32-C6** via ESP-Hosted SDIO Slot 1 | Wi-Fi 6 scan/connect + NVS persistence (`CMD=19, CLK=18, D0..D3=14..17, RST=54`) + NimBLE BLE advertising & scanning over VHCI |
+| **microSD Storage** | 4-bit SDMMC Slot 0 (`LDO ch4 @ 3.3V`) | FAT32 LFN mounted at `/sdcard`; auto-creates `/sdcard/models/{tts,stt}`, `/sdcard/recordings`, `/sdcard/captures` |
 | **Linux GUI Thin Client** | **ESP32-P4 HW JPEG Decoder** + TCP stream | Streams any Linux desktop (480×800 or 800×480) over Wi-Fi 6 with live GT911 touch-back |
 
-## Streaming a Real Linux GUI to Your JC4880P443C
+---
 
-You can stream either your existing Linux desktop or a dedicated virtual Linux desktop (`Xvfb` + `openbox` / `xfce4`) straight to the JC4880P443C:
+## SD-Card Speech Model Layout (`gsw` / `de` / `en`)
 
-1. **On your Linux host** (PC, Raspberry Pi, or Android Termux `proot-distro` Ubuntu):
+Format your microSD card as **FAT32** and copy your models into:
+
+```text
+/sdcard/
+├── models/
+│   ├── tts/
+│   │   ├── gsw.p4tts   # Swiss German (Schwiizerdütsch)
+│   │   ├── de.p4tts    # Standard German (Deutsch)
+│   │   └── en.p4tts    # English
+│   └── stt/
+│       ├── gsw.p4stt   # Swiss German acoustic templates (or enroll on-device!)
+│       ├── de.p4stt    # German acoustic templates
+│       └── en.p4stt    # English acoustic templates
+├── recordings/         # Saved mic recordings (last_stt.wav)
+└── captures/           # HW-encoded camera JPEG snapshots (cam_0001.jpg)
+```
+
+### Building & Customizing SD-Card Models
+
+1. **Generate the ready-to-copy TTS models (`gsw.p4tts`, `de.p4tts`, `en.p4tts`):**
    ```bash
-   pip3 install pillow mss
-   sudo apt install -y xdotool xvfb openbox xterm
+   python3 tools/build_tts_models.py --out sdcard_models
    ```
-2. **Start a dedicated 800×480 virtual Linux desktop** (or stream your live display):
+   To pack natural recorded (or Piper / Plapperi-generated) 16-bit WAV word clips into a voice pack, place `<word>.wav` files (e.g. `grüezi.wav`, `merci.wav`) in a folder and pass `--wav-dir-gsw my_gsw_wavs`.
+
+2. **Build or enroll offline STT models (`.p4stt`):**
+   - **Directly on the JC4880P443C touchscreen:** Open the **Speech** tab, select `Schwiizerdütsch (gsw)`, `Deutsch (de)`, or `English (en)`, type a phrase in the text box, tap **Enroll Phrase**, and speak it. The board extracts the CMVN-MFCC template and saves `/sdcard/models/stt/<lang>.p4stt` straight to the SD card!
+   - **From a PC folder of WAV clips:**
+     ```bash
+     python3 tools/build_stt_models.py --lang gsw --wav-dir wavs_gsw --out sdcard_models/models/stt/gsw.p4stt
+     ```
+
+3. **Optional LAN Neural Speech Bridge (Whisper + Neural Swiss German TTS):**
+   On a Linux PC / Raspberry Pi on the same Wi-Fi:
    ```bash
-   # Dedicated virtual Linux desktop (800x480 landscape):
-   ./host_streamer/start_virtual_desktop.sh
-
-   # Or stream your current X11 screen at 480x800 portrait:
-   python3 host_streamer/linux_desktop_streamer.py --width 480 --height 800 --fps 24
-
-   # Or test without X11 using an animated test card:
-   python3 host_streamer/linux_desktop_streamer.py --test-pattern --width 480 --height 800
+   pip3 install faster-whisper edge-tts
+   python3 host_streamer/speech_server.py --port 5910
    ```
-3. **On your JC4880P443C:**
-   - Ensure Wi-Fi is connected (set SSID/Password in `idf.py menuconfig`).
-   - Tap the **Linux GUI Thin Client** IP field on the LVGL dashboard to enter `<LINUX_HOST_IP>:5909` (or set the default in `menuconfig`).
-   - Tap **Connect Linux GUI** (tap **Rotate 90 deg** first if streaming 800×480 landscape).
-   - Touch drags/taps control the Linux mouse cursor; tap the top-right **Exit** pill to return to the native LVGL dashboard.
+   Then set the host IP in the **Net** tab and flip **LAN Neural** ON in the **Speech** tab.
 
-## Option A: Build & Flash on a PC
+---
 
-Requires **ESP-IDF v5.4.2 or v5.5.x**:
+## Building & Flashing
+
+### Option A: Cloud Build via GitHub Actions (No local ESP-IDF needed)
+
+1. Push this repository to GitHub.
+2. Open the **Actions** tab and run **Build JC4880P443C Firmware** (`espressif/idf:v5.4.2`).
+3. Download the `jc4880p443c-firmware-and-models` artifact containing:
+   - `jc4880p443c_starter_merged.bin` — flash at offset **`0x0`** using `esptool.py` or any ESP Web Serial flasher (works from Android Chrome over USB-OTG).
+   - `gsw.p4tts`, `de.p4tts`, `en.p4tts` — copy to `/models/tts/` on your FAT32 microSD card.
+
+### Option B: Local Build (PC with ESP-IDF v5.4.2 / v5.5)
 
 ```bash
 cd jc4880p443c_starter
 idf.py set-target esp32p4
-idf.py menuconfig   # Optional: set Wi-Fi SSID/Password under "JC4880P443C Starter Configuration"
+idf.py menuconfig   # Optional: Wi-Fi, Speech Server IP, Camera HTTP port, BLE name
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-## Option B: Build in the Cloud (GitHub Actions) & Flash via Web Serial
-
-1. Push this folder to a GitHub repository.
-2. Open the **Actions** tab and run **Build JC4880P443C Firmware** (uses `espressif/idf:v5.4.2`).
-3. Download the `jc4880p443c-firmware` artifact containing `jc4880p443c_starter_merged.bin`.
-4. Flash `jc4880p443c_starter_merged.bin` at offset **`0x0`** using `esptool` or any ESP Web Serial flasher (even from Android Chrome over USB-OTG).
+---
 
 ## Known JC4880P443C Hardware Notes
 
-1. **ESP32-C6 Wi-Fi version mismatch:** Boards shipped with older ESP-Hosted slave firmware (`v2.3.0`) on the ESP32-C6 may scan networks fine but drop Wi-Fi association (`ASSOC_LEAVE`) with newer ESP-IDF hosts. If you see `Version mismatch: Host > Co-proc` in serial logs, update the C6 slave firmware over the `C6_U0RXD` / `C6_U0TXD` pins on the expansion header (halt the P4 in download mode first so GPIO54 doesn't reset the C6 mid-flash).
-2. **Silicon revision (v1.3 ES vs v3.0+):** ESP-IDF `v5.4.2` boots both early engineering-sample (rev v1.3) and production ESP32-P4 chips cleanly. On ESP-IDF `v5.5+`, check `Component config → Hardware Settings → Chip revision` if you have a rev v1.3 board.
-3. **microSD `0x107` timeout:** Handled automatically here by powering on-chip **LDO channel 4** (`sd_pwr_ctrl_new_on_chip_ldo`) before mounting SDMMC Slot 0.
+1. **ESP32-C6 Wi-Fi/BLE version mismatch:** Boards shipped with older ESP-Hosted slave firmware (`v2.3.0`) on the ESP32-C6 may need a co-processor firmware update over `C6_U0RXD` / `C6_U0TXD` if Wi-Fi association or BLE VHCI reports `Version mismatch`.
+2. **microSD `0x107` timeout:** Handled automatically by enabling ESP32-P4 on-chip **LDO channel 4** (`sd_pwr_ctrl_new_on_chip_ldo`) before mounting SDMMC Slot 0.
+3. **MIPI-CSI Camera:** Uses the shared I²C bus (`SDA=7, SCL=8`) with `esp_video` + `OV02C10` / `SC2336` / `OV5647` auto-probing; if no camera ribbon is attached, boot continues cleanly without error.

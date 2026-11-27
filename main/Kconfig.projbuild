@@ -1,4 +1,4 @@
-menu "JC4880P443C Starter Configuration"
+menu "JC4880P443C Firmware Configuration"
 
     config STARTER_WIFI_SSID
         string "Wi-Fi SSID (leave empty to skip auto-connect)"
@@ -16,7 +16,12 @@ menu "JC4880P443C Starter Configuration"
     config STARTER_DEFAULT_VOLUME
         int "Default Speaker Volume (%)"
         range 0 100
-        default 65
+        default 70
+
+    config STARTER_DEFAULT_MIC_GAIN_DB
+        int "Default Microphone Gain (dB)"
+        range 0 42
+        default 24
 
     config STARTER_START_LANDSCAPE
         bool "Start UI in Landscape (800x480) instead of Portrait (480x800)"
@@ -30,5 +35,23 @@ menu "JC4880P443C Starter Configuration"
         int "Default Linux Desktop Streamer TCP Port"
         range 1024 65535
         default 5909
+
+    config STARTER_SPEECH_HOST
+        string "Optional LAN Neural Speech Server IP (Whisper STT + Neural TTS)"
+        default "192.168.1.100"
+
+    config STARTER_SPEECH_PORT
+        int "Optional LAN Neural Speech Server HTTP Port"
+        range 1024 65535
+        default 5910
+
+    config STARTER_CAMERA_HTTP_PORT
+        int "MIPI-CSI Camera MJPEG HTTP Server Port"
+        range 80 65535
+        default 8080
+
+    config STARTER_BLE_DEVICE_NAME
+        string "BLE Advertised Device Name"
+        default "JC4880P443C-P4"
 
 endmenu

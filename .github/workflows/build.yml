@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set ESP32-P4 target and build
+      - name: Set ESP32-P4 target and build firmware
         run: |
           idf.py set-target esp32p4
           idf.py build
@@ -27,12 +27,17 @@ jobs:
             -o jc4880p443c_starter_merged.bin \
             @flash_args
 
-      - name: Upload firmware artifacts
+      - name: Build ready-to-copy SD-card TTS models (gsw, de, en)
+        run: |
+          python3 tools/build_tts_models.py --out build/sdcard_models
+
+      - name: Upload firmware & SD-card speech models
         uses: actions/upload-artifact@v4
         with:
-          name: jc4880p443c-firmware
+          name: jc4880p443c-firmware-and-models
           path: |
             build/jc4880p443c_starter_merged.bin
             build/jc4880p443c_starter.bin
             build/bootloader/bootloader.bin
             build/partition_table/partition-table.bin
+            build/sdcard_models/models/tts/*.p4tts

@@ -1,8 +1,12 @@
 #include "board_audio.h"
+#include "board_ble.h"
+#include "board_camera.h"
 #include "board_display.h"
 #include "board_i2c.h"
 #include "board_sdcard.h"
 #include "board_wifi.h"
+#include "stt_engine.h"
+#include "tts_engine.h"
 #include "ui_dashboard.h"
 
 #include "esp_err.h"
@@ -14,7 +18,7 @@ static const char *TAG = "app_main";
 
 void app_main(void)
 {
-    /* 1. Initialize NVS (required for Wi-Fi / ESP-Hosted) */
+    /* 1. Initialize NVS (required for Wi-Fi / BLE / ESP-Hosted) */
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -22,34 +26,45 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    /* 2. Shared I2C bus (GT911 Touch + ES8311 Codec) */
+    /* 2. Shared I2C bus (GT911 Touch + ES8311 Codec + MIPI-CSI SCCB) */
     ESP_ERROR_CHECK(board_i2c_init());
 
-    /* 3. Display (ST7701S MIPI-DSI) + GT911 Touch + LVGL v9 */
+    /* 3. Display (ST7701S 480x800 MIPI-DSI) + GT911 Touch + LVGL v9 */
     lv_display_t *disp = NULL;
     ESP_ERROR_CHECK(board_display_init(&disp));
 
-    /* 4. Audio (ES8311 + NS4150 amplifier) */
+    /* 4. Full-duplex Audio (ES8311 speaker + mic, NS4150 PA) */
     if (board_audio_init() == ESP_OK) {
         board_audio_set_volume(CONFIG_STARTER_DEFAULT_VOLUME);
+        board_audio_set_mic_gain((float)CONFIG_STARTER_DEFAULT_MIC_GAIN_DB);
     } else {
         ESP_LOGW(TAG, "Audio codec init failed (non-fatal)");
     }
 
-    /* 5. microSD (4-bit SDMMC + LDO ch4) */
+    /* 5. microSD (4-bit SDMMC + LDO ch4) — must mount before loading SD speech models */
     (void)board_sdcard_mount();
 
-    /* 6. Wi-Fi 6 via ESP32-C6 co-processor (ESP-Hosted SDIO) */
+    /* 6. Offline SD-Card Speech Engines (TTS & STT: Swiss German, German, English) */
+    (void)tts_engine_init();
+    (void)stt_engine_init();
+
+    /* 7. Wi-Fi 6 + BLE via ESP32-C6 co-processor (ESP-Hosted SDIO) */
     if (board_wifi_init() != ESP_OK) {
         ESP_LOGW(TAG, "Wi-Fi (ESP32-C6) init failed (non-fatal — verify C6 ESP-Hosted firmware)");
     }
+    if (board_ble_init() != ESP_OK) {
+        ESP_LOGW(TAG, "BLE (ESP32-C6 NimBLE VHCI) init failed (non-fatal)");
+    }
 
-    /* 7. Build LVGL dashboard & turn on backlight */
+    /* 8. Probe MIPI-CSI camera sensor (non-fatal if no camera plugged in) */
+    (void)board_camera_init();
+
+    /* 9. Build tabbed LVGL 9 dashboard & turn on backlight */
     if (board_display_lock(2000)) {
         ui_dashboard_create(disp);
         board_display_unlock();
     }
     ESP_ERROR_CHECK(board_display_set_brightness(CONFIG_STARTER_DEFAULT_BRIGHTNESS));
 
-    ESP_LOGI(TAG, "JC4880P443C full-board starter running");
+    ESP_LOGI(TAG, "JC4880P443C (JC-ESP32P4-M3 32MB PSRAM / 16MB Flash) firmware running");
 }

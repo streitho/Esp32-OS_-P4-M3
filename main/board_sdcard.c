@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
@@ -60,6 +61,12 @@ esp_err_t board_sdcard_mount(void)
     }
 
     sdmmc_card_print_info(stdout, s_card);
+    /* Ensure standard model & media directories exist on the SD card */
+    mkdir(BOARD_SD_MOUNT_POINT "/models", 0755);
+    mkdir(BOARD_SD_TTS_MODEL_DIR, 0755);
+    mkdir(BOARD_SD_STT_MODEL_DIR, 0755);
+    mkdir(BOARD_SD_RECORDINGS_DIR, 0755);
+    mkdir(BOARD_SD_CAPTURES_DIR, 0755);
     ESP_LOGI(TAG, "microSD mounted at %s", BOARD_SD_MOUNT_POINT);
     return ESP_OK;
 }

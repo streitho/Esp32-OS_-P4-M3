@@ -6,6 +6,10 @@ idf_component_register(
         "board_audio.c"
         "board_sdcard.c"
         "board_wifi.c"
+        "board_ble.c"
+        "board_camera.c"
+        "tts_engine.c"
+        "stt_engine.c"
         "remote_display.c"
         "ui_dashboard.c"
     INCLUDE_DIRS
