@@ -15,19 +15,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set ESP32-P4 target and build firmware
+      - name: Build ESP32-P4 firmware and create merged flashable binary
+        shell: bash
         run: |
+          source /opt/esp/idf/export.sh
           idf.py set-target esp32p4
           idf.py build
-
-      - name: Create single merged flashable binary
-        run: |
           cd build
           esptool.py --chip esp32p4 merge_bin \
             -o jc4880p443c_starter_merged.bin \
             @flash_args
 
       - name: Build ready-to-copy SD-card TTS models (gsw, de, en)
+        shell: bash
         run: |
           python3 tools/build_tts_models.py --out build/sdcard_models
 
