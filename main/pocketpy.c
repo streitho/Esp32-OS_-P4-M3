@@ -10002,7 +10002,7 @@ typedef struct NameBucket {
 } NameBucket;
 
 static struct {
-    NameBucket* table[0x10000];
+    NameBucket** table;
 #if PK_ENABLE_THREADS
     atomic_flag lock;
 #endif
@@ -10077,6 +10077,10 @@ MAGIC_METHOD(__missing__)
 #undef MAGIC_METHOD
 
 void pk_names_initialize() {
+    if (!pk_string_table.table) {
+        pk_string_table.table = (NameBucket**)PK_MALLOC(sizeof(NameBucket*) * 0x10000);
+        memset(pk_string_table.table, 0, sizeof(NameBucket*) * 0x10000);
+    }
 #define MAGIC_METHOD(x) x = py_name(#x);
 #ifdef MAGIC_METHOD
 
@@ -10147,6 +10151,7 @@ MAGIC_METHOD(__missing__)
 }
 
 void pk_names_finalize() {
+    if (!pk_string_table.table) return;
     for(int i = 0; i < 0x10000; i++) {
         NameBucket* p = pk_string_table.table[i];
         while(p) {
@@ -10156,6 +10161,8 @@ void pk_names_finalize() {
         }
         pk_string_table.table[i] = NULL;
     }
+    PK_FREE(pk_string_table.table);
+    pk_string_table.table = NULL;
 }
 
 py_Name py_namev(c11_sv name) {
@@ -31641,7 +31648,7 @@ PK_THREAD_LOCAL VM* pk_current_vm;
 static bool pk_initialized;
 static bool pk_finalized;
 
-static VM pk_default_vm;
+static VM* pk_default_vm;
 static VM* pk_all_vm[16];
 static py_TValue _True, _False, _None, _NIL;
 
@@ -31667,14 +31674,16 @@ void py_initialize() {
     _Static_assert(sizeof(float) == 4, "");
     _Static_assert(sizeof(double) == 8, "");
 
-    pk_current_vm = pk_all_vm[0] = &pk_default_vm;
+    pk_default_vm = (VM*)PK_MALLOC(sizeof(VM));
+    memset(pk_default_vm, 0, sizeof(VM));
+    pk_current_vm = pk_all_vm[0] = pk_default_vm;
 
     // initialize some convenient references
     py_newbool(&_True, true);
     py_newbool(&_False, false);
     py_newnone(&_None);
     py_newnil(&_NIL);
-    VM__ctor(&pk_default_vm);
+    VM__ctor(pk_default_vm);
 
     pk_initialized = true;
 }
@@ -31693,8 +31702,12 @@ void py_finalize() {
             PK_FREE(vm);
         }
     }
-    pk_current_vm = &pk_default_vm;
-    VM__dtor(&pk_default_vm);
+    if (pk_default_vm) {
+        pk_current_vm = pk_default_vm;
+        VM__dtor(pk_default_vm);
+        PK_FREE(pk_default_vm);
+        pk_default_vm = NULL;
+    }
     pk_current_vm = NULL;
 
     pk_names_finalize();

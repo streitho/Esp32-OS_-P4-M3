@@ -505,7 +505,7 @@ def main():
         if args.monitor > 0:
             usb_ser.setDTRandRTS(False, True)
             time.sleep(0.08)
-            usb_ser.setDTRandRTS(False, False)
+            usb_ser.setDTRandRTS(True, False)
             end_t = time.monotonic() + args.monitor
             usb_ser.timeout = 0.2
             while time.monotonic() < end_t:
