@@ -51,6 +51,8 @@
 #define BOARD_SD_STT_MODEL_DIR          "/sdcard/models/stt"
 #define BOARD_SD_RECORDINGS_DIR         "/sdcard/recordings"
 #define BOARD_SD_CAPTURES_DIR           "/sdcard/captures"
+#define BOARD_SD_NOTES_DIR              "/sdcard/notes"
+#define BOARD_SD_SCRIPTS_DIR            "/sdcard/scripts"
 #define BOARD_SD_CLK_GPIO               GPIO_NUM_43
 #define BOARD_SD_CMD_GPIO               GPIO_NUM_44
 #define BOARD_SD_D0_GPIO                GPIO_NUM_39

@@ -116,6 +116,12 @@ static hid_slot_t s_slots[MAX_HID_SLOTS];
 static board_usb_hid_status_t s_status = {0};
 static board_usb_kbd_layout_t s_kbd_layout = BOARD_USB_KBD_LAYOUT_CH_DE;
 static board_usb_hid_local_key_cb_t s_local_key_cb = NULL;
+static board_usb_hid_shortcut_cb_t s_shortcut_cb = NULL;
+
+/* Internal sentinel values queued into s_lv_key_queue so shortcut callbacks run safely in LVGL thread */
+#define LV_KEY_SENTINEL_TAB         0x10001U
+#define LV_KEY_SENTINEL_CTRL_S      0x10002U
+#define LV_KEY_SENTINEL_CTRL_ENTER  0x10003U
 
 /* Mouse logical screen state (protected by s_mux) */
 static int32_t s_mouse_x = BOARD_LCD_H_RES / 2;
@@ -431,7 +437,18 @@ static void process_keyboard_report(hid_slot_t *slot, const uint8_t *data, size_
             }
             remote_display_send_key(k, curr_mod, true);
         } else {
-            uint32_t lv_key = hid_usage_to_lv_key(k, curr_mod);
+            bool has_ctrl  = (curr_mod & (HID_MOD_LCTRL | HID_MOD_RCTRL)) != 0;
+            bool has_shift = (curr_mod & (HID_MOD_LSHIFT | HID_MOD_RSHIFT)) != 0;
+            uint32_t lv_key = 0;
+            if (has_ctrl && k == 0x16 /* S */) {
+                lv_key = LV_KEY_SENTINEL_CTRL_S;
+            } else if (has_ctrl && (k == HID_USAGE_ENTER || k == HID_USAGE_KP_ENTER)) {
+                lv_key = LV_KEY_SENTINEL_CTRL_ENTER;
+            } else if (!has_ctrl && !has_shift && k == HID_USAGE_TAB) {
+                lv_key = LV_KEY_SENTINEL_TAB;
+            } else {
+                lv_key = hid_usage_to_lv_key(k, curr_mod);
+            }
             if (lv_key != 0 && s_lv_key_queue != NULL) {
                 xQueueSend(s_lv_key_queue, &lv_key, 0);
             }
@@ -805,7 +822,24 @@ static void lv_kbd_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 
     uint32_t next_key = 0;
-    if (s_lv_key_queue && xQueueReceive(s_lv_key_queue, &next_key, 0) == pdTRUE) {
+    while (s_lv_key_queue && xQueueReceive(s_lv_key_queue, &next_key, 0) == pdTRUE) {
+        if (next_key == LV_KEY_SENTINEL_TAB) {
+            if (s_shortcut_cb && s_shortcut_cb(BOARD_USB_SHORTCUT_TAB)) {
+                continue;
+            }
+            next_key = LV_KEY_NEXT;
+        } else if (next_key == LV_KEY_SENTINEL_CTRL_S) {
+            if (s_shortcut_cb) {
+                (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_S);
+            }
+            continue;
+        } else if (next_key == LV_KEY_SENTINEL_CTRL_ENTER) {
+            if (s_shortcut_cb) {
+                (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_ENTER);
+            }
+            continue;
+        }
+
         s_lv_active_key = next_key;
         s_lv_key_release_pending = true;
         data->key = next_key;
@@ -814,11 +848,12 @@ static void lv_kbd_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         if (s_local_key_cb) {
             s_local_key_cb();
         }
-    } else {
-        data->key = s_lv_active_key;
-        data->state = LV_INDEV_STATE_RELEASED;
-        data->continue_reading = false;
+        return;
     }
+
+    data->key = s_lv_active_key;
+    data->state = LV_INDEV_STATE_RELEASED;
+    data->continue_reading = false;
 }
 
 /* ============================================================================
@@ -935,6 +970,11 @@ board_usb_kbd_layout_t board_usb_hid_get_kbd_layout(void)
 void board_usb_hid_set_local_key_cb(board_usb_hid_local_key_cb_t cb)
 {
     s_local_key_cb = cb;
+}
+
+void board_usb_hid_set_shortcut_cb(board_usb_hid_shortcut_cb_t cb)
+{
+    s_shortcut_cb = cb;
 }
 
 lv_indev_t *board_usb_hid_get_mouse_indev(void)

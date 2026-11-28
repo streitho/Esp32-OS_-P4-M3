@@ -1,4 +1,5 @@
 #include "ui_dashboard.h"
+#include "app_prefs.h"
 #include "board_audio.h"
 #include "board_ble.h"
 #include "board_camera.h"
@@ -10,6 +11,8 @@
 #include "remote_display.h"
 #include "stt_engine.h"
 #include "tts_engine.h"
+#include "ui_editor.h"
+#include "ui_python.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +56,7 @@ static lv_image_dsc_t s_cam_img_dsc = {0};
 /* Linux Remote Display widgets */
 static lv_obj_t *s_remote_host_ta = NULL;
 static lv_obj_t *s_remote_status_label = NULL;
+static lv_obj_t *s_remote_hist_row = NULL;
 
 /* Network (Wi-Fi + Speech Host + BLE) widgets */
 static lv_obj_t *s_wifi_status_label = NULL;
@@ -64,6 +68,7 @@ static lv_obj_t *s_ble_status_label = NULL;
 static lv_obj_t *s_ble_list_container = NULL;
 
 /* Global keyboard & state */
+static lv_obj_t *s_tabview = NULL;
 static lv_obj_t *s_keyboard = NULL;
 static lv_display_rotation_t s_rotation = LV_DISPLAY_ROTATION_0;
 static volatile bool s_tone_busy = false;
@@ -106,11 +111,32 @@ static lv_obj_t *create_row(lv_obj_t *parent)
     return row;
 }
 
+static void save_form_texts_to_prefs(bool flush_now)
+{
+    app_prefs_t *p = app_prefs_get();
+    if (s_remote_host_ta) strlcpy(p->remote_host, lv_textarea_get_text(s_remote_host_ta), sizeof(p->remote_host));
+    if (s_speech_host_ta) strlcpy(p->speech_host, lv_textarea_get_text(s_speech_host_ta), sizeof(p->speech_host));
+    if (s_wifi_ssid_ta)   strlcpy(p->wifi_ssid,   lv_textarea_get_text(s_wifi_ssid_ta),   sizeof(p->wifi_ssid));
+    if (s_wifi_pass_ta)   strlcpy(p->wifi_pass,   lv_textarea_get_text(s_wifi_pass_ta),   sizeof(p->wifi_pass));
+    if (s_tts_ta)         strlcpy(p->tts_text,    lv_textarea_get_text(s_tts_ta),         sizeof(p->tts_text));
+    ui_editor_sync_prefs();
+    ui_python_sync_prefs();
+    if (flush_now) {
+        app_prefs_save();
+    } else {
+        app_prefs_mark_dirty();
+    }
+}
+
 static void on_ta_keyboard_event(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *ta = lv_event_get_target(e);
     if (!s_keyboard) return;
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        save_form_texts_to_prefs(false);
+        return;
+    }
     if (code == LV_EVENT_FOCUSED) {
         if (lv_group_get_default()) {
             lv_group_focus_obj(ta);
@@ -131,6 +157,9 @@ static void on_ta_keyboard_event(lv_event_t *e)
     } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
         lv_keyboard_set_textarea(s_keyboard, NULL);
         lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+        if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY) {
+            save_form_texts_to_prefs(true);
+        }
     }
 }
 
@@ -279,6 +308,9 @@ static void on_lang_changed(lv_event_t *e)
     stt_engine_set_language(lang);
     refresh_model_labels();
 
+    app_prefs_t *p = app_prefs_get();
+    p->tts_lang = (uint8_t)lang;
+
     if (s_tts_ta) {
         if (lang == TTS_LANG_GSW) {
             lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbc" "ezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
@@ -287,7 +319,9 @@ static void on_lang_changed(lv_event_t *e)
         } else {
             lv_textarea_set_text(s_tts_ta, "Hello! Offline English speech on ESP32 P4 is ready.");
         }
+        strlcpy(p->tts_text, lv_textarea_get_text(s_tts_ta), sizeof(p->tts_text));
     }
+    app_prefs_save();
 }
 
 static void on_reload_models_clicked(lv_event_t *e)
@@ -305,6 +339,9 @@ static void on_lan_bridge_toggled(lv_event_t *e)
 {
     (void)e;
     sync_speech_host_cfg();
+    app_prefs_t *p = app_prefs_get();
+    p->lan_speech = s_lan_speech_sw && lv_obj_has_state(s_lan_speech_sw, LV_STATE_CHECKED);
+    save_form_texts_to_prefs(true);
 }
 
 static void on_pitch_changed(lv_event_t *e)
@@ -317,6 +354,8 @@ static void on_pitch_changed(lv_event_t *e)
     if (s_pitch_label) {
         lv_label_set_text_fmt(s_pitch_label, "Pitch: %d Hz", val);
     }
+    app_prefs_get()->tts_pitch = (uint16_t)val;
+    app_prefs_mark_dirty();
 }
 
 static void on_speed_changed(lv_event_t *e)
@@ -329,6 +368,8 @@ static void on_speed_changed(lv_event_t *e)
     if (s_speed_label) {
         lv_label_set_text_fmt(s_speed_label, "Speed: %d%%", val);
     }
+    app_prefs_get()->tts_speed = (uint16_t)val;
+    app_prefs_mark_dirty();
 }
 
 static void on_quick_phrase_clicked(lv_event_t *e)
@@ -336,6 +377,7 @@ static void on_quick_phrase_clicked(lv_event_t *e)
     const char *phrase = (const char *)lv_event_get_user_data(e);
     if (phrase && s_tts_ta) {
         lv_textarea_set_text(s_tts_ta, phrase);
+        save_form_texts_to_prefs(true);
     }
 }
 
@@ -382,6 +424,7 @@ static void on_tts_speak_clicked(lv_event_t *e)
 {
     (void)e;
     hide_keyboard();
+    save_form_texts_to_prefs(true);
     if (s_tts_ta) {
         start_tts_speak(lv_textarea_get_text(s_tts_ta));
     }
@@ -581,6 +624,33 @@ static void on_remote_status_cb(const char *status_text, bool connected)
     }
 }
 
+static void on_remote_hist_chip_clicked(lv_event_t *e)
+{
+    const char *ep = (const char *)lv_event_get_user_data(e);
+    if (ep && ep[0] != '\0' && s_remote_host_ta) {
+        lv_textarea_set_text(s_remote_host_ta, ep);
+        save_form_texts_to_prefs(true);
+    }
+}
+
+static void refresh_remote_hist_chips(void)
+{
+    if (!s_remote_hist_row) return;
+    lv_obj_clean(s_remote_hist_row);
+    app_prefs_t *p = app_prefs_get();
+    for (int i = 0; i < APP_PREFS_REMOTE_HIST_MAX; i++) {
+        if (p->remote_hist[i][0] == '\0') {
+            continue;
+        }
+        lv_obj_t *btn = lv_button_create(s_remote_hist_row);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x263147), 0);
+        lv_obj_set_style_pad_hor(btn, 10, 0);
+        lv_obj_set_style_pad_ver(btn, 6, 0);
+        lv_obj_add_event_cb(btn, on_remote_hist_chip_clicked, LV_EVENT_CLICKED, p->remote_hist[i]);
+        lv_label_set_text(lv_label_create(btn), p->remote_hist[i]);
+    }
+}
+
 static void on_remote_connect_clicked(lv_event_t *e)
 {
     (void)e;
@@ -590,6 +660,9 @@ static void on_remote_connect_clicked(lv_event_t *e)
         return;
     }
     const char *raw = s_remote_host_ta ? lv_textarea_get_text(s_remote_host_ta) : CONFIG_STARTER_REMOTE_HOST;
+    app_prefs_add_remote_history(raw);
+    refresh_remote_hist_chips();
+
     char host[64];
     uint16_t port = CONFIG_STARTER_REMOTE_PORT;
     parse_host_port(raw, host, sizeof(host), CONFIG_STARTER_REMOTE_PORT, &port);
@@ -605,6 +678,7 @@ static void on_ap_btn_clicked(lv_event_t *e)
     const char *ssid = (const char *)lv_event_get_user_data(e);
     if (ssid && s_wifi_ssid_ta) {
         lv_textarea_set_text(s_wifi_ssid_ta, ssid);
+        save_form_texts_to_prefs(true);
     }
 }
 
@@ -612,6 +686,7 @@ static void on_wifi_connect_clicked(lv_event_t *e)
 {
     (void)e;
     hide_keyboard();
+    save_form_texts_to_prefs(true);
     const char *ssid = s_wifi_ssid_ta ? lv_textarea_get_text(s_wifi_ssid_ta) : "";
     const char *pass = s_wifi_pass_ta ? lv_textarea_get_text(s_wifi_pass_ta) : "";
     if (ssid[0] == '\0') {
@@ -678,7 +753,10 @@ static void on_wifi_scan_clicked(lv_event_t *e)
 static void on_ble_adv_toggled(lv_event_t *e)
 {
     lv_obj_t *sw = lv_event_get_target(e);
-    board_ble_set_advertising(lv_obj_has_state(sw, LV_STATE_CHECKED));
+    bool en = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    board_ble_set_advertising(en);
+    app_prefs_get()->ble_adv = en;
+    app_prefs_save();
     refresh_wifi_and_ble_labels();
 }
 
@@ -730,6 +808,8 @@ static void on_brightness_changed(lv_event_t *e)
     int val = (int)lv_slider_get_value(lv_event_get_target(e));
     board_display_set_brightness((uint8_t)val);
     lv_label_set_text_fmt(s_bl_val_label, "Brightness: %d%%", val);
+    app_prefs_get()->brightness = (uint8_t)val;
+    app_prefs_mark_dirty();
 }
 
 static void on_rotate_clicked(lv_event_t *e)
@@ -737,6 +817,8 @@ static void on_rotate_clicked(lv_event_t *e)
     (void)e;
     s_rotation = (lv_display_rotation_t)((s_rotation + 1) % 4);
     lv_display_set_rotation(lv_display_get_default(), s_rotation);
+    app_prefs_get()->rotation = (uint8_t)s_rotation;
+    app_prefs_save();
 }
 
 static void on_volume_changed(lv_event_t *e)
@@ -744,6 +826,8 @@ static void on_volume_changed(lv_event_t *e)
     int val = (int)lv_slider_get_value(lv_event_get_target(e));
     board_audio_set_volume(val);
     lv_label_set_text_fmt(s_vol_val_label, "Speaker Volume: %d%%", val);
+    app_prefs_get()->volume = (uint8_t)val;
+    app_prefs_mark_dirty();
 }
 
 static void on_mic_gain_changed(lv_event_t *e)
@@ -751,6 +835,8 @@ static void on_mic_gain_changed(lv_event_t *e)
     int val = (int)lv_slider_get_value(lv_event_get_target(e));
     board_audio_set_mic_gain((float)val);
     lv_label_set_text_fmt(s_mic_val_label, "Microphone Gain: %d dB", val);
+    app_prefs_get()->mic_gain = (uint8_t)val;
+    app_prefs_mark_dirty();
 }
 
 static void tone_task(void *arg)
@@ -780,6 +866,7 @@ static void on_sd_mount_clicked(lv_event_t *e)
     stt_engine_set_language(tts_engine_get_language());
     refresh_sd_label();
     refresh_model_labels();
+    ui_editor_refresh_files();
 }
 
 static void refresh_usb_hid_labels(void)
@@ -824,6 +911,40 @@ static void on_kbd_layout_changed(lv_event_t *e)
     lv_obj_t *dd = lv_event_get_target(e);
     uint32_t sel = lv_dropdown_get_selected(dd);
     board_usb_hid_set_kbd_layout(sel == 0 ? BOARD_USB_KBD_LAYOUT_CH_DE : BOARD_USB_KBD_LAYOUT_US);
+    app_prefs_get()->kbd_layout = (uint8_t)(sel == 0 ? 0 : 1);
+    app_prefs_save();
+}
+
+static void on_tab_changed(lv_event_t *e)
+{
+    lv_obj_t *tv = lv_event_get_target(e);
+    uint32_t idx = lv_tabview_get_tab_active(tv);
+    app_prefs_get()->active_tab = (uint8_t)idx;
+    app_prefs_save();
+}
+
+static bool on_usb_shortcut_cb(board_usb_shortcut_t shortcut)
+{
+    if (shortcut == BOARD_USB_SHORTCUT_TAB) {
+        return ui_python_handle_tab();
+    }
+    if (shortcut == BOARD_USB_SHORTCUT_CTRL_S) {
+        return ui_editor_save_now();
+    }
+    if (shortcut == BOARD_USB_SHORTCUT_CTRL_ENTER) {
+        return ui_python_handle_run_shortcut();
+    }
+    return false;
+}
+
+static void on_editor_run_py(const char *code, const char *filename)
+{
+    if (s_tabview) {
+        lv_tabview_set_active(s_tabview, 4, LV_ANIM_OFF); /* Switch to Py tab */
+        app_prefs_get()->active_tab = 4;
+        app_prefs_save();
+    }
+    ui_python_run_script(code, filename);
 }
 
 static void status_timer_cb(lv_timer_t *timer)
@@ -838,6 +959,7 @@ static void status_timer_cb(lv_timer_t *timer)
     }
     refresh_wifi_and_ble_labels();
     refresh_usb_hid_labels();
+    app_prefs_flush_if_dirty(1000);
 }
 
 /* ============================================================================
@@ -854,6 +976,19 @@ static void style_tab_page(lv_obj_t *page)
 static void build_speech_tab(lv_obj_t *tab)
 {
     style_tab_page(tab);
+    const app_prefs_t *prefs = app_prefs_get();
+
+    /* Restore saved TTS/STT language, pitch, and speed */
+    tts_lang_t saved_lang = (prefs->tts_lang < TTS_LANG_COUNT) ? (tts_lang_t)prefs->tts_lang : TTS_LANG_GSW;
+    tts_engine_set_language(saved_lang);
+    stt_engine_set_language(saved_lang);
+
+    tts_config_t tcfg;
+    tts_engine_get_config(&tcfg);
+    tcfg.pitch_hz = prefs->tts_pitch;
+    tcfg.speed_pct = prefs->tts_speed;
+    tcfg.use_lan_bridge = prefs->lan_speech;
+    tts_engine_set_config(&tcfg);
 
     /* 1. Language & SD-Card Models Card */
     lv_obj_t *mcard = create_card(tab, "Speech Models (SD Card / PSRAM)");
@@ -863,6 +998,7 @@ static void build_speech_tab(lv_obj_t *tab)
                             "Schwiizerd\xc3\xbctsch (gsw)\n"
                             "Deutsch (de)\n"
                             "English (en)");
+    lv_dropdown_set_selected(s_lang_dd, (uint32_t)saved_lang);
     lv_obj_set_width(s_lang_dd, LV_PCT(100));
     lv_obj_add_event_cb(s_lang_dd, on_lang_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
@@ -882,6 +1018,9 @@ static void build_speech_tab(lv_obj_t *tab)
     lv_obj_set_style_pad_top(lan_lbl, 8, 0);
 
     s_lan_speech_sw = lv_switch_create(mrow);
+    if (prefs->lan_speech) {
+        lv_obj_add_state(s_lan_speech_sw, LV_STATE_CHECKED);
+    }
     lv_obj_add_event_cb(s_lan_speech_sw, on_lan_bridge_toggled, LV_EVENT_VALUE_CHANGED, NULL);
 
     /* 2. Text-to-Speech (TTS) Card */
@@ -890,7 +1029,7 @@ static void build_speech_tab(lv_obj_t *tab)
     s_tts_ta = lv_textarea_create(tcard);
     lv_obj_set_width(s_tts_ta, LV_PCT(100));
     lv_obj_set_height(s_tts_ta, 74);
-    lv_textarea_set_text(s_tts_ta, "Gr\xc3\xbc" "ezi mitenand! Schwiizerd\xc3\xbctsch lauft direkt ab SD Charte.");
+    lv_textarea_set_text(s_tts_ta, prefs->tts_text);
     lv_obj_add_event_cb(s_tts_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
     /* Quick test chips */
@@ -920,7 +1059,6 @@ static void build_speech_tab(lv_obj_t *tab)
     lv_obj_add_event_cb(b4, on_quick_phrase_clicked, LV_EVENT_CLICKED, (void *)k_q4);
     lv_label_set_text(lv_label_create(b4), "English");
 
-    tts_config_t tcfg;
     tts_engine_get_config(&tcfg);
 
     s_pitch_label = lv_label_create(tcard);
@@ -1046,6 +1184,7 @@ static void build_camera_tab(lv_obj_t *tab)
 static void build_linux_tab(lv_obj_t *tab)
 {
     style_tab_page(tab);
+    const app_prefs_t *prefs = app_prefs_get();
 
     lv_obj_t *remote_card = create_card(tab, "Linux GUI Thin Client (HW JPEG + Touch/USB HID)");
 
@@ -1065,20 +1204,23 @@ static void build_linux_tab(lv_obj_t *tab)
     s_remote_host_ta = lv_textarea_create(remote_card);
     lv_textarea_set_one_line(s_remote_host_ta, true);
     lv_obj_set_width(s_remote_host_ta, LV_PCT(100));
-    char ep[80];
-    snprintf(ep, sizeof(ep), "%s:%d", CONFIG_STARTER_REMOTE_HOST, CONFIG_STARTER_REMOTE_PORT);
-    lv_textarea_set_text(s_remote_host_ta, ep);
+    lv_textarea_set_text(s_remote_host_ta, prefs->remote_host);
     lv_obj_add_event_cb(s_remote_host_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
     lv_obj_t *remote_btn = lv_button_create(remote_card);
     lv_obj_set_style_bg_color(remote_btn, lv_color_hex(0x0284C7), 0);
     lv_obj_add_event_cb(remote_btn, on_remote_connect_clicked, LV_EVENT_CLICKED, NULL);
     lv_label_set_text(lv_label_create(remote_btn), "Connect Linux GUI");
+
+    /* Recent saved Linux connections quick-tap chips */
+    s_remote_hist_row = create_row(remote_card);
+    refresh_remote_hist_chips();
 }
 
 static void build_network_tab(lv_obj_t *tab)
 {
     style_tab_page(tab);
+    const app_prefs_t *prefs = app_prefs_get();
 
     /* 1. Wi-Fi 6 Card */
     lv_obj_t *wifi_card = create_card(tab, "Wi-Fi 6 (ESP32-C6 SDIO)");
@@ -1089,6 +1231,7 @@ static void build_network_tab(lv_obj_t *tab)
     s_wifi_ssid_ta = lv_textarea_create(wifi_card);
     lv_textarea_set_one_line(s_wifi_ssid_ta, true);
     lv_textarea_set_placeholder_text(s_wifi_ssid_ta, "Wi-Fi SSID (or tap scanned AP)");
+    lv_textarea_set_text(s_wifi_ssid_ta, prefs->wifi_ssid);
     lv_obj_set_width(s_wifi_ssid_ta, LV_PCT(100));
     lv_obj_add_event_cb(s_wifi_ssid_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
@@ -1096,6 +1239,7 @@ static void build_network_tab(lv_obj_t *tab)
     lv_textarea_set_one_line(s_wifi_pass_ta, true);
     lv_textarea_set_password_mode(s_wifi_pass_ta, true);
     lv_textarea_set_placeholder_text(s_wifi_pass_ta, "Wi-Fi Password");
+    lv_textarea_set_text(s_wifi_pass_ta, prefs->wifi_pass);
     lv_obj_set_width(s_wifi_pass_ta, LV_PCT(100));
     lv_obj_add_event_cb(s_wifi_pass_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
@@ -1126,9 +1270,7 @@ static void build_network_tab(lv_obj_t *tab)
     s_speech_host_ta = lv_textarea_create(srv_card);
     lv_textarea_set_one_line(s_speech_host_ta, true);
     lv_obj_set_width(s_speech_host_ta, LV_PCT(100));
-    char sep[80];
-    snprintf(sep, sizeof(sep), "%s:%d", CONFIG_STARTER_SPEECH_HOST, CONFIG_STARTER_SPEECH_PORT);
-    lv_textarea_set_text(s_speech_host_ta, sep);
+    lv_textarea_set_text(s_speech_host_ta, prefs->speech_host);
     lv_obj_add_event_cb(s_speech_host_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
     /* 3. BLE (ESP32-C6 NimBLE) Card */
@@ -1143,7 +1285,9 @@ static void build_network_tab(lv_obj_t *tab)
     lv_obj_set_style_pad_top(adv_lbl, 8, 0);
 
     lv_obj_t *adv_sw = lv_switch_create(brow);
-    lv_obj_add_state(adv_sw, LV_STATE_CHECKED);
+    if (prefs->ble_adv) {
+        lv_obj_add_state(adv_sw, LV_STATE_CHECKED);
+    }
     lv_obj_add_event_cb(adv_sw, on_ble_adv_toggled, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *bscan_btn = lv_button_create(brow);
@@ -1161,16 +1305,17 @@ static void build_network_tab(lv_obj_t *tab)
 static void build_system_tab(lv_obj_t *tab)
 {
     style_tab_page(tab);
+    const app_prefs_t *prefs = app_prefs_get();
 
     /* Display Card */
     lv_obj_t *disp_card = create_card(tab, "Display (ST7701S 480x800 MIPI-DSI)");
     s_bl_val_label = lv_label_create(disp_card);
-    lv_label_set_text_fmt(s_bl_val_label, "Brightness: %d%%", CONFIG_STARTER_DEFAULT_BRIGHTNESS);
+    lv_label_set_text_fmt(s_bl_val_label, "Brightness: %u%%", (unsigned)prefs->brightness);
 
     lv_obj_t *bl_slider = lv_slider_create(disp_card);
     lv_obj_set_width(bl_slider, LV_PCT(100));
     lv_slider_set_range(bl_slider, 10, 100);
-    lv_slider_set_value(bl_slider, CONFIG_STARTER_DEFAULT_BRIGHTNESS, LV_ANIM_OFF);
+    lv_slider_set_value(bl_slider, prefs->brightness, LV_ANIM_OFF);
     lv_obj_add_event_cb(bl_slider, on_brightness_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *rot_btn = lv_button_create(disp_card);
@@ -1180,21 +1325,21 @@ static void build_system_tab(lv_obj_t *tab)
     /* Audio Card */
     lv_obj_t *audio_card = create_card(tab, "Audio (ES8311 Full-Duplex + NS4150)");
     s_vol_val_label = lv_label_create(audio_card);
-    lv_label_set_text_fmt(s_vol_val_label, "Speaker Volume: %d%%", CONFIG_STARTER_DEFAULT_VOLUME);
+    lv_label_set_text_fmt(s_vol_val_label, "Speaker Volume: %u%%", (unsigned)prefs->volume);
 
     lv_obj_t *vol_slider = lv_slider_create(audio_card);
     lv_obj_set_width(vol_slider, LV_PCT(100));
     lv_slider_set_range(vol_slider, 0, 100);
-    lv_slider_set_value(vol_slider, CONFIG_STARTER_DEFAULT_VOLUME, LV_ANIM_OFF);
+    lv_slider_set_value(vol_slider, prefs->volume, LV_ANIM_OFF);
     lv_obj_add_event_cb(vol_slider, on_volume_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     s_mic_val_label = lv_label_create(audio_card);
-    lv_label_set_text_fmt(s_mic_val_label, "Microphone Gain: %d dB", CONFIG_STARTER_DEFAULT_MIC_GAIN_DB);
+    lv_label_set_text_fmt(s_mic_val_label, "Microphone Gain: %u dB", (unsigned)prefs->mic_gain);
 
     lv_obj_t *mic_slider = lv_slider_create(audio_card);
     lv_obj_set_width(mic_slider, LV_PCT(100));
     lv_slider_set_range(mic_slider, 0, 42);
-    lv_slider_set_value(mic_slider, CONFIG_STARTER_DEFAULT_MIC_GAIN_DB, LV_ANIM_OFF);
+    lv_slider_set_value(mic_slider, prefs->mic_gain, LV_ANIM_OFF);
     lv_obj_add_event_cb(mic_slider, on_mic_gain_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *tone_btn = lv_button_create(audio_card);
@@ -1236,13 +1381,11 @@ static void build_system_tab(lv_obj_t *tab)
  * ============================================================================ */
 void ui_dashboard_create(lv_display_t *disp)
 {
-#ifdef CONFIG_STARTER_START_LANDSCAPE
-    s_rotation = LV_DISPLAY_ROTATION_90;
-    lv_display_set_rotation(disp, s_rotation);
-#else
-    (void)disp;
-    s_rotation = LV_DISPLAY_ROTATION_0;
-#endif
+    const app_prefs_t *prefs = app_prefs_get();
+    s_rotation = (lv_display_rotation_t)(prefs->rotation % 4);
+    if (disp && s_rotation != LV_DISPLAY_ROTATION_0) {
+        lv_display_set_rotation(disp, s_rotation);
+    }
 
     /* Ensure a default LVGL input group exists before creating interactive widgets
      * so physical USB keyboards can type directly into any focused textarea or control. */
@@ -1250,6 +1393,7 @@ void ui_dashboard_create(lv_display_t *disp)
         lv_group_set_default(lv_group_create());
     }
     board_usb_hid_set_local_key_cb(hide_keyboard);
+    board_usb_hid_set_shortcut_cb(on_usb_shortcut_cb);
 
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x0E131D), 0);
@@ -1279,24 +1423,35 @@ void ui_dashboard_create(lv_display_t *disp)
     lv_label_set_text(s_sys_label, "Initializing telemetry...");
     lv_obj_set_style_text_color(s_sys_label, lv_color_hex(0x94A3B8), 0);
 
-    /* Main 5-Tab Interface */
-    lv_obj_t *tv = lv_tabview_create(scr);
-    lv_tabview_set_tab_bar_size(tv, 44);
-    lv_obj_set_width(tv, LV_PCT(100));
-    lv_obj_set_flex_grow(tv, 1);
-    lv_obj_set_style_bg_color(tv, lv_color_hex(0x0E131D), 0);
+    /* Main 7-Tab Interface */
+    s_tabview = lv_tabview_create(scr);
+    lv_tabview_set_tab_bar_size(s_tabview, 42);
+    lv_obj_set_width(s_tabview, LV_PCT(100));
+    lv_obj_set_flex_grow(s_tabview, 1);
+    lv_obj_set_style_bg_color(s_tabview, lv_color_hex(0x0E131D), 0);
+    lv_obj_add_event_cb(s_tabview, on_tab_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
-    lv_obj_t *tab_speech = lv_tabview_add_tab(tv, "Speech");
-    lv_obj_t *tab_cam    = lv_tabview_add_tab(tv, "Cam");
-    lv_obj_t *tab_linux  = lv_tabview_add_tab(tv, "Linux");
-    lv_obj_t *tab_net    = lv_tabview_add_tab(tv, "Net");
-    lv_obj_t *tab_sys    = lv_tabview_add_tab(tv, "Sys");
+    lv_obj_t *tab_speech = lv_tabview_add_tab(s_tabview, "Spch");
+    lv_obj_t *tab_cam    = lv_tabview_add_tab(s_tabview, "Cam");
+    lv_obj_t *tab_linux  = lv_tabview_add_tab(s_tabview, "Linux");
+    lv_obj_t *tab_notes  = lv_tabview_add_tab(s_tabview, "Notes");
+    lv_obj_t *tab_py     = lv_tabview_add_tab(s_tabview, "Py");
+    lv_obj_t *tab_net    = lv_tabview_add_tab(s_tabview, "Net");
+    lv_obj_t *tab_sys    = lv_tabview_add_tab(s_tabview, "Sys");
 
     build_speech_tab(tab_speech);
     build_camera_tab(tab_cam);
     build_linux_tab(tab_linux);
+    ui_editor_build_tab(tab_notes, on_ta_keyboard_event, on_editor_run_py);
+    ui_python_build_tab(tab_py, on_ta_keyboard_event);
     build_network_tab(tab_net);
     build_system_tab(tab_sys);
+
+    sync_speech_host_cfg();
+
+    if (prefs->active_tab < 7) {
+        lv_tabview_set_active(s_tabview, prefs->active_tab, LV_ANIM_OFF);
+    }
 
     /* Shared on-screen keyboard on top layer */
     s_keyboard = lv_keyboard_create(lv_layer_top());

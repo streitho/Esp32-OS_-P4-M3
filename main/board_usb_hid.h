@@ -41,6 +41,16 @@ board_usb_kbd_layout_t board_usb_hid_get_kbd_layout(void);
 typedef void (*board_usb_hid_local_key_cb_t)(void);
 void board_usb_hid_set_local_key_cb(board_usb_hid_local_key_cb_t cb);
 
+/** Optional callback invoked from LVGL context for special local shortcuts (e.g. Tab, Ctrl+S, Ctrl+Enter).
+ *  Return true if consumed (suppresses default LVGL key delivery). */
+typedef enum {
+    BOARD_USB_SHORTCUT_TAB = 1,
+    BOARD_USB_SHORTCUT_CTRL_S = 2,
+    BOARD_USB_SHORTCUT_CTRL_ENTER = 3,
+} board_usb_shortcut_t;
+typedef bool (*board_usb_hid_shortcut_cb_t)(board_usb_shortcut_t shortcut);
+void board_usb_hid_set_shortcut_cb(board_usb_hid_shortcut_cb_t cb);
+
 /** Access LVGL input device handles (may be NULL before init). */
 lv_indev_t *board_usb_hid_get_mouse_indev(void);
 lv_indev_t *board_usb_hid_get_kbd_indev(void);

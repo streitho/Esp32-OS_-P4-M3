@@ -15,6 +15,9 @@ Full-featured **ESP-IDF (v5.4.2+) + LVGL v9** firmware for the **Guition JC4880P
 | **microSD Storage** | 4-bit SDMMC Slot 0 (`LDO ch4 @ 3.3V`) | FAT32 LFN mounted at `/sdcard`; auto-creates `/sdcard/models/{tts,stt}`, `/sdcard/recordings`, `/sdcard/captures` |
 | **Linux GUI Thin Client** | **ESP32-P4 HW JPEG Decoder** + TCP stream | Streams any Linux desktop (480×800 or 800×480) over Wi-Fi 6 with live GT911 touch-back + **USB-Hub Mouse & Keyboard** |
 | **USB Host (Hub + HID)** | **USB3 High-Speed USB-C OTG** (forced FS/LS Hub mode) | Connect a USB hub with mouse & keyboard: arrow cursor + scroll wheel + typing on local P4 UI (CH-DE/US), and full mouse/keyboard forwarding in Remote Desktop (`Ctrl+Alt+Esc` exits) |
+| **Onboard Formatted Text Editor** | `Notes` tab + `/sdcard/notes/` | Edit via USB keyboard/mouse or touch, load/save files on microSD, formatting toolbar (`H1`, `H2`, `**bold**`, `*italic*`, `` `code` ``, bullets, checklists, quotes, Font S/M/L), live formatted Preview, `Ctrl+S` save, and 1-tap `Run .py` |
+| **Local Python / MicroPython REPL** | `Py` tab (**PocketPy 2.2** in 32 MB PSRAM) | Full onboard Python 3 with live dynamic + keyword autocomplete (`Tab` or tap chip), persistent history, 8s watchdog, SD card `import`, and hardware modules (`p4`, `machine.Pin`, `os`, `math`, `time`, `json`, `random`) |
+| **NVS Form & Connection Memory** | Onboard NVS (`ui_mem` + `wifi_cfg`) | Automatically remembers all last typed form text, Wi-Fi/Linux/Speech connections (+ recent Linux host chips), editor draft/filename, Python history, sliders, rotation, keyboard layout, and active tab across reboots |
 
 ---
 

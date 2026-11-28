@@ -67,6 +67,8 @@ esp_err_t board_sdcard_mount(void)
     mkdir(BOARD_SD_STT_MODEL_DIR, 0755);
     mkdir(BOARD_SD_RECORDINGS_DIR, 0755);
     mkdir(BOARD_SD_CAPTURES_DIR, 0755);
+    mkdir(BOARD_SD_NOTES_DIR, 0755);
+    mkdir(BOARD_SD_SCRIPTS_DIR, 0755);
     ESP_LOGI(TAG, "microSD mounted at %s", BOARD_SD_MOUNT_POINT);
     return ESP_OK;
 }
