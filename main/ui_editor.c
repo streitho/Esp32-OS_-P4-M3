@@ -29,7 +29,7 @@ static lv_obj_t *s_font_btn_lbl = NULL;
 
 static bool s_preview_mode = false;
 static uint8_t s_font_idx = 0; /* 0=14px, 1=18px, 2=24px */
-static char s_file_entries[MAX_LISTED_FILES][80];
+static char s_file_entries[MAX_LISTED_FILES][160];
 static ui_editor_run_py_cb_t s_run_py_cb = NULL;
 
 static const lv_font_t *font_for_idx(uint8_t idx)
@@ -294,8 +294,8 @@ static bool load_file_path(const char *path)
     ui_editor_sync_prefs();
     app_prefs_save();
 
-    char msg[96];
-    snprintf(msg, sizeof(msg), "Loaded %s", path);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Loaded %.140s", path);
     update_status_counts(msg);
     ESP_LOGI(TAG, "Loaded %u bytes from %s", (unsigned)rd, path);
     return true;
@@ -328,8 +328,8 @@ bool ui_editor_save_now(void)
     app_prefs_save();
     ui_editor_refresh_files();
 
-    char msg[96];
-    snprintf(msg, sizeof(msg), "Saved %s", path);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Saved %.140s", path);
     update_status_counts(msg);
     ESP_LOGI(TAG, "Saved %u bytes to %s", (unsigned)wr, path);
     return true;
@@ -378,7 +378,7 @@ void ui_editor_refresh_files(void)
             if (ent->d_name[0] == '.') continue;
             if (!is_text_filename(ent->d_name)) continue;
             snprintf(s_file_entries[found], sizeof(s_file_entries[found]),
-                     "%s/%s", k_scan_dirs[d], ent->d_name);
+                     "%s/%.120s", k_scan_dirs[d], ent->d_name);
 
             lv_obj_t *btn = lv_button_create(s_files_row);
             lv_obj_set_style_bg_color(btn, lv_color_hex(0x263147), 0);

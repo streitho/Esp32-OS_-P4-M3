@@ -30,5 +30,5 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 )
 
 set_source_files_properties(pocketpy.c PROPERTIES
-    COMPILE_OPTIONS "-Wno-int-to-pointer-cast;-Wno-pointer-to-int-cast;-Wno-unused-function;-Wno-format;-Wno-maybe-uninitialized"
+    COMPILE_OPTIONS "-Wno-error;-Wno-int-to-pointer-cast;-Wno-pointer-to-int-cast;-Wno-unused-function;-Wno-unused-const-variable;-Wno-char-subscripts;-Wno-parentheses;-Wno-implicit-fallthrough;-Wno-format;-Wno-maybe-uninitialized"
 )
