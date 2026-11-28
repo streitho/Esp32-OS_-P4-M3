@@ -1,24 +1,16 @@
 #!/usr/bin/env python3
 """
-Linux Desktop -> Guition JC4880P443C (ESP32-P4) Hardware-JPEG Streamer + Touch Receiver
+Linux Desktop -> Guition JC4880P443C (ESP32-P4) Hardware-JPEG Streamer + Touch & USB HID Receiver
 
-Runs on any Linux PC, Raspberry Pi, or Android Termux proot-distro Ubuntu desktop.
+Runs on any Linux PC, Raspberry Pi, or Android Termux Xvfb desktop.
 Streams baseline JPEGs (480x800 or 800x480) over TCP to the ESP32-P4 hardware JPEG
-decoder, and translates GT911 touchscreen events back into X11 mouse input via xdotool.
+decoder, and translates GT911 touchscreen events plus USB-Hub HID mouse (move,
+left/middle/right click, wheel) and keyboard (full keydown/keyup + modifiers) events
+into X11 input via xdotool.
 
 Dependencies (on the Linux host):
     pip install pillow mss
-    sudo apt install xdotool   # (plus xvfb openbox if using a virtual desktop)
-
-Usage:
-    # Stream current X11 display at 800x480 landscape:
-    python3 linux_desktop_streamer.py --width 800 --height 480 --fps 24 --quality 75
-
-    # Stream portrait 480x800:
-    python3 linux_desktop_streamer.py --width 480 --height 800
-
-    # Test pipeline without X11 (animated test card):
-    python3 linux_desktop_streamer.py --test-pattern --width 480 --height 800
+    sudo apt install xdotool   # (plus xvfb openbox/xfce4 if using a virtual desktop)
 """
 
 import argparse
@@ -63,8 +55,91 @@ def open_mss_capture():
         return _TermuxXlibMSS()
 
 
-FRAME_HDR_FMT = "<4sHHI"   # magic="P4FR", width, height, payload_len
-INPUT_PKT_FMT = "<4sBBHHH" # magic="P4IN", type, flags, x, y, keycode
+FRAME_HDR_FMT = "<4sHHI"    # magic="P4FR", width, height, payload_len
+INPUT_PKT_FMT = "<4sBBHHH"  # magic="P4IN", type, flags, x, y, keycode
+
+P4_IN_TOUCH_DOWN  = 1
+P4_IN_TOUCH_MOVE  = 2
+P4_IN_TOUCH_UP    = 3
+P4_IN_MOUSE_MOVE  = 4
+P4_IN_MOUSE_BTN   = 5
+P4_IN_KEY_DOWN    = 6
+P4_IN_KEY_UP      = 7
+P4_IN_MOUSE_WHEEL = 8
+
+# USB HID Usage Table (Page 0x07) -> X11 KeySym names accepted by xdotool
+HID_TO_X11_KEYSYM: dict[int, str] = {
+    # Letters A-Z
+    0x04: "a", 0x05: "b", 0x06: "c", 0x07: "d", 0x08: "e", 0x09: "f",
+    0x0A: "g", 0x0B: "h", 0x0C: "i", 0x0D: "j", 0x0E: "k", 0x0F: "l",
+    0x10: "m", 0x11: "n", 0x12: "o", 0x13: "p", 0x14: "q", 0x15: "r",
+    0x16: "s", 0x17: "t", 0x18: "u", 0x19: "v", 0x1A: "w", 0x1B: "x",
+    0x1C: "y", 0x1D: "z",
+    # Number row 1-9, 0
+    0x1E: "1", 0x1F: "2", 0x20: "3", 0x21: "4", 0x22: "5",
+    0x23: "6", 0x24: "7", 0x25: "8", 0x26: "9", 0x27: "0",
+    # Control & whitespace
+    0x28: "Return",
+    0x29: "Escape",
+    0x2A: "BackSpace",
+    0x2B: "Tab",
+    0x2C: "space",
+    # Punctuation
+    0x2D: "minus",
+    0x2E: "equal",
+    0x2F: "bracketleft",
+    0x30: "bracketright",
+    0x31: "backslash",
+    0x32: "numbersign",
+    0x33: "semicolon",
+    0x34: "apostrophe",
+    0x35: "grave",
+    0x36: "comma",
+    0x37: "period",
+    0x38: "slash",
+    0x39: "Caps_Lock",
+    # Function keys F1-F12
+    0x3A: "F1",  0x3B: "F2",  0x3C: "F3",  0x3D: "F4",
+    0x3E: "F5",  0x3F: "F6",  0x40: "F7",  0x41: "F8",
+    0x42: "F9",  0x43: "F10", 0x44: "F11", 0x45: "F12",
+    # Navigation cluster
+    0x46: "Print",
+    0x47: "Scroll_Lock",
+    0x48: "Pause",
+    0x49: "Insert",
+    0x4A: "Home",
+    0x4B: "Prior",
+    0x4C: "Delete",
+    0x4D: "End",
+    0x4E: "Next",
+    0x4F: "Right",
+    0x50: "Left",
+    0x51: "Down",
+    0x52: "Up",
+    # Numeric keypad
+    0x53: "Num_Lock",
+    0x54: "KP_Divide",
+    0x55: "KP_Multiply",
+    0x56: "KP_Subtract",
+    0x57: "KP_Add",
+    0x58: "KP_Enter",
+    0x59: "KP_1", 0x5A: "KP_2", 0x5B: "KP_3",
+    0x5C: "KP_4", 0x5D: "KP_5", 0x5E: "KP_6",
+    0x5F: "KP_7", 0x60: "KP_8", 0x61: "KP_9",
+    0x62: "KP_0", 0x63: "KP_Decimal",
+    0x64: "less",
+    0x65: "Menu",
+    0x67: "KP_Equal",
+    # Modifiers (Left/Right Ctrl, Shift, Alt, Super/GUI)
+    0xE0: "Control_L",
+    0xE1: "Shift_L",
+    0xE2: "Alt_L",
+    0xE3: "Super_L",
+    0xE4: "Control_R",
+    0xE5: "Shift_R",
+    0xE6: "ISO_Level3_Shift",
+    0xE7: "Super_R",
+}
 
 
 class X11InputInjector:
@@ -77,35 +152,131 @@ class X11InputInjector:
         self.src_h = max(1, src_h)
         self.dst_w = max(1, dst_w)
         self.dst_h = max(1, dst_h)
-        self.is_down = False
         self.last_move_ts = 0.0
+        self.pressed_keys: set[str] = set()
+        self.pressed_buttons: set[int] = set()
+        self._proc: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self._ensure_proc()
 
-    def handle_packet(self, ev_type: int, x: int, y: int) -> None:
+    def _ensure_proc(self) -> None:
         if not self.xdotool:
             return
-        mx = int(x * self.src_w / self.dst_w)
-        my = int(y * self.src_h / self.dst_h)
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        try:
+            self._proc = subprocess.Popen(
+                [self.xdotool, "-"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=self.env,
+                text=True,
+                bufsize=1,
+            )
+        except OSError:
+            self._proc = None
+
+    def _send_cmd(self, cmd: str) -> None:
+        if not self.xdotool:
+            return
+        with self._lock:
+            self._ensure_proc()
+            if self._proc is not None and self._proc.stdin is not None:
+                try:
+                    self._proc.stdin.write(cmd + "\n")
+                    self._proc.stdin.flush()
+                    return
+                except OSError:
+                    self._proc = None
+            # Fallback single-shot invocation
+            subprocess.Popen(
+                [self.xdotool] + cmd.split(),
+                env=self.env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+    def _scale_xy(self, x: int, y: int) -> tuple[int, int]:
+        mx = max(0, min(self.src_w - 1, int(x * self.src_w / self.dst_w)))
+        my = max(0, min(self.src_h - 1, int(y * self.src_h / self.dst_h)))
+        return mx, my
+
+    def handle_packet(self, ev_type: int, flags: int, x: int, y: int, keycode: int) -> None:
+        if not self.xdotool:
+            return
         now = time.monotonic()
 
-        if ev_type == 1:  # DOWN
-            self.is_down = True
-            subprocess.Popen(
-                [self.xdotool, "mousemove", str(mx), str(my), "mousedown", "1"],
-                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-        elif ev_type == 2:  # MOVE (throttle to ~40 Hz)
-            if now - self.last_move_ts >= 0.025:
+        if ev_type == P4_IN_TOUCH_DOWN:
+            mx, my = self._scale_xy(x, y)
+            self.pressed_buttons.add(1)
+            self._send_cmd(f"mousemove {mx} {my} mousedown 1")
+
+        elif ev_type == P4_IN_TOUCH_MOVE:
+            if now - self.last_move_ts >= 0.016:
                 self.last_move_ts = now
-                subprocess.Popen(
-                    [self.xdotool, "mousemove", str(mx), str(my)],
-                    env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-        elif ev_type == 3:  # UP
-            self.is_down = False
-            subprocess.Popen(
-                [self.xdotool, "mousemove", str(mx), str(my), "mouseup", "1"],
-                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
+                mx, my = self._scale_xy(x, y)
+                self._send_cmd(f"mousemove {mx} {my}")
+
+        elif ev_type == P4_IN_TOUCH_UP:
+            mx, my = self._scale_xy(x, y)
+            self.pressed_buttons.discard(1)
+            self._send_cmd(f"mousemove {mx} {my} mouseup 1")
+
+        elif ev_type == P4_IN_MOUSE_MOVE:
+            if now - self.last_move_ts >= 0.012:
+                self.last_move_ts = now
+                mx, my = self._scale_xy(x, y)
+                self._send_cmd(f"mousemove {mx} {my}")
+
+        elif ev_type == P4_IN_MOUSE_BTN:
+            mx, my = self._scale_xy(x, y)
+            pressed = (flags & 0x80) != 0
+            btn = flags & 0x0F
+            if btn in (1, 2, 3):
+                if pressed:
+                    self.pressed_buttons.add(btn)
+                    self._send_cmd(f"mousemove {mx} {my} mousedown {btn}")
+                else:
+                    self.pressed_buttons.discard(btn)
+                    self._send_cmd(f"mousemove {mx} {my} mouseup {btn}")
+
+        elif ev_type == P4_IN_MOUSE_WHEEL:
+            delta = struct.unpack("<b", bytes([flags & 0xFF]))[0]
+            if delta != 0:
+                mx, my = self._scale_xy(x, y)
+                wheel_btn = 4 if delta > 0 else 5
+                clicks = min(5, abs(delta))
+                self._send_cmd(f"mousemove {mx} {my} click --repeat {clicks} {wheel_btn}")
+
+        elif ev_type in (P4_IN_KEY_DOWN, P4_IN_KEY_UP):
+            keysym = HID_TO_X11_KEYSYM.get(keycode)
+            if not keysym:
+                return
+            if ev_type == P4_IN_KEY_DOWN:
+                self.pressed_keys.add(keysym)
+                self._send_cmd(f"keydown {keysym}")
+            else:
+                self.pressed_keys.discard(keysym)
+                self._send_cmd(f"keyup {keysym}")
+
+    def release_all(self) -> None:
+        """Release any held keys or mouse buttons on disconnect so X11 never gets stuck."""
+        for keysym in list(self.pressed_keys):
+            self._send_cmd(f"keyup {keysym}")
+        self.pressed_keys.clear()
+        for btn in list(self.pressed_buttons):
+            self._send_cmd(f"mouseup {btn}")
+        self.pressed_buttons.clear()
+        with self._lock:
+            if self._proc is not None:
+                try:
+                    if self._proc.stdin:
+                        self._proc.stdin.close()
+                    self._proc.wait(timeout=1.0)
+                except Exception:
+                    self._proc.kill()
+                self._proc = None
 
 
 def recv_exact(conn: socket.socket, n: int) -> bytes | None:
@@ -127,12 +298,13 @@ def input_reader_thread(conn: socket.socket, injector: X11InputInjector, stop_ev
             raw = recv_exact(conn, pkt_size)
             if raw is None:
                 break
-            magic, ev_type, _flags, x, y, _key = struct.unpack(INPUT_PKT_FMT, raw)
+            magic, ev_type, flags, x, y, keycode = struct.unpack(INPUT_PKT_FMT, raw)
             if magic == b"P4IN":
-                injector.handle_packet(ev_type, x, y)
+                injector.handle_packet(ev_type, flags, x, y, keycode)
     except OSError:
         pass
     finally:
+        injector.release_all()
         stop_evt.set()
 
 

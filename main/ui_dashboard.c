@@ -5,6 +5,7 @@
 #include "board_display.h"
 #include "board_pins.h"
 #include "board_sdcard.h"
+#include "board_usb_hid.h"
 #include "board_wifi.h"
 #include "remote_display.h"
 #include "stt_engine.h"
@@ -27,6 +28,8 @@ static lv_obj_t *s_bl_val_label = NULL;
 static lv_obj_t *s_vol_val_label = NULL;
 static lv_obj_t *s_mic_val_label = NULL;
 static lv_obj_t *s_sd_label = NULL;
+static lv_obj_t *s_usb_hid_sys_label = NULL;
+static lv_obj_t *s_usb_hid_remote_label = NULL;
 
 /* Speech (TTS + STT) widgets */
 static lv_obj_t *s_lang_dd = NULL;
@@ -109,8 +112,22 @@ static void on_ta_keyboard_event(lv_event_t *e)
     lv_obj_t *ta = lv_event_get_target(e);
     if (!s_keyboard) return;
     if (code == LV_EVENT_FOCUSED) {
-        lv_keyboard_set_textarea(s_keyboard, ta);
-        lv_obj_remove_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+        if (lv_group_get_default()) {
+            lv_group_focus_obj(ta);
+        }
+        /* Skip popping up the on-screen touch keyboard if clicked with a USB mouse while a USB keyboard is attached */
+        board_usb_hid_status_t ust;
+        board_usb_hid_get_status(&ust);
+        lv_indev_t *act = lv_indev_active();
+        bool from_usb_hid = (act != NULL) &&
+                            (act == board_usb_hid_get_mouse_indev() || act == board_usb_hid_get_kbd_indev());
+        if (ust.keyboard_count > 0 && from_usb_hid) {
+            lv_keyboard_set_textarea(s_keyboard, NULL);
+            lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_keyboard_set_textarea(s_keyboard, ta);
+            lv_obj_remove_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
+        }
     } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
         lv_keyboard_set_textarea(s_keyboard, NULL);
         lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);
@@ -765,6 +782,50 @@ static void on_sd_mount_clicked(lv_event_t *e)
     refresh_model_labels();
 }
 
+static void refresh_usb_hid_labels(void)
+{
+    board_usb_hid_status_t ust;
+    board_usb_hid_get_status(&ust);
+
+    if (s_usb_hid_sys_label) {
+        if (!ust.initialized) {
+            lv_label_set_text(s_usb_hid_sys_label, "USB Host initializing...");
+        } else {
+            lv_label_set_text_fmt(
+                s_usb_hid_sys_label,
+                "Port: High-Speed USB-C (USB3, FS/LS Hub Mode)\n"
+                "Connected: %u Keyboard(s)  |  %u Mouse(s)\n"
+                "Last: %s",
+                (unsigned)ust.keyboard_count,
+                (unsigned)ust.mouse_count,
+                ust.last_event[0] ? ust.last_event : "Waiting for hub/devices");
+        }
+    }
+
+    if (s_usb_hid_remote_label) {
+        if (ust.keyboard_count > 0 || ust.mouse_count > 0) {
+            lv_label_set_text_fmt(
+                s_usb_hid_remote_label,
+                "USB HID Active: %u Keyboard, %u Mouse (Ctrl+Alt+Esc exits stream)",
+                (unsigned)ust.keyboard_count,
+                (unsigned)ust.mouse_count);
+            lv_obj_set_style_text_color(s_usb_hid_remote_label, lv_color_hex(0x4ADE80), 0);
+        } else {
+            lv_label_set_text(
+                s_usb_hid_remote_label,
+                "USB HID: Plug USB hub + mouse/keyboard into High-Speed USB-C port");
+            lv_obj_set_style_text_color(s_usb_hid_remote_label, lv_color_hex(0x94A3B8), 0);
+        }
+    }
+}
+
+static void on_kbd_layout_changed(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    uint32_t sel = lv_dropdown_get_selected(dd);
+    board_usb_hid_set_kbd_layout(sel == 0 ? BOARD_USB_KBD_LAYOUT_CH_DE : BOARD_USB_KBD_LAYOUT_US);
+}
+
 static void status_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
@@ -776,6 +837,7 @@ static void status_timer_cb(lv_timer_t *timer)
                               (unsigned)free_psram_kb, (unsigned)free_int_kb);
     }
     refresh_wifi_and_ble_labels();
+    refresh_usb_hid_labels();
 }
 
 /* ============================================================================
@@ -985,13 +1047,20 @@ static void build_linux_tab(lv_obj_t *tab)
 {
     style_tab_page(tab);
 
-    lv_obj_t *remote_card = create_card(tab, "Linux GUI Thin Client (HW JPEG + Touch)");
+    lv_obj_t *remote_card = create_card(tab, "Linux GUI Thin Client (HW JPEG + Touch/USB HID)");
 
     s_remote_status_label = lv_label_create(remote_card);
     lv_label_set_long_mode(s_remote_status_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_remote_status_label, LV_PCT(100));
     lv_label_set_text(s_remote_status_label,
                       "Run host_streamer/linux_desktop_streamer.py on Linux, then tap Connect");
+
+    s_usb_hid_remote_label = lv_label_create(remote_card);
+    lv_label_set_long_mode(s_usb_hid_remote_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_usb_hid_remote_label, LV_PCT(100));
+    lv_label_set_text(s_usb_hid_remote_label,
+                      "USB HID: Plug USB hub + mouse/keyboard into High-Speed USB-C port");
+    lv_obj_set_style_text_color(s_usb_hid_remote_label, lv_color_hex(0x94A3B8), 0);
 
     s_remote_host_ta = lv_textarea_create(remote_card);
     lv_textarea_set_one_line(s_remote_host_ta, true);
@@ -1142,6 +1211,24 @@ static void build_system_tab(lv_obj_t *tab)
     lv_obj_t *sd_btn = lv_button_create(sd_card);
     lv_obj_add_event_cb(sd_btn, on_sd_mount_clicked, LV_EVENT_CLICKED, NULL);
     lv_label_set_text(lv_label_create(sd_btn), "Mount / Refresh SD");
+
+    /* USB Host (Hub + Mouse + Keyboard) Card */
+    lv_obj_t *usb_card = create_card(tab, "USB Host (Hub / Mouse / Keyboard)");
+    s_usb_hid_sys_label = lv_label_create(usb_card);
+    lv_label_set_long_mode(s_usb_hid_sys_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_usb_hid_sys_label, LV_PCT(100));
+    lv_obj_set_style_text_color(s_usb_hid_sys_label, lv_color_hex(0xCBD5E1), 0);
+    lv_label_set_text(s_usb_hid_sys_label, "Initializing USB Host...");
+
+    lv_obj_t *krow = create_row(usb_card);
+    lv_obj_t *klbl = lv_label_create(krow);
+    lv_label_set_text(klbl, "Local Kbd Layout:");
+    lv_obj_set_style_pad_top(klbl, 8, 0);
+
+    lv_obj_t *kbd_dd = lv_dropdown_create(krow);
+    lv_dropdown_set_options(kbd_dd, "CH-DE (QWERTZ)\nUS (QWERTY)");
+    lv_dropdown_set_selected(kbd_dd, board_usb_hid_get_kbd_layout() == BOARD_USB_KBD_LAYOUT_CH_DE ? 0 : 1);
+    lv_obj_add_event_cb(kbd_dd, on_kbd_layout_changed, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
 /* ============================================================================
@@ -1156,6 +1243,13 @@ void ui_dashboard_create(lv_display_t *disp)
     (void)disp;
     s_rotation = LV_DISPLAY_ROTATION_0;
 #endif
+
+    /* Ensure a default LVGL input group exists before creating interactive widgets
+     * so physical USB keyboards can type directly into any focused textarea or control. */
+    if (!lv_group_get_default()) {
+        lv_group_set_default(lv_group_create());
+    }
+    board_usb_hid_set_local_key_cb(hide_keyboard);
 
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x0E131D), 0);
@@ -1206,6 +1300,7 @@ void ui_dashboard_create(lv_display_t *disp)
 
     /* Shared on-screen keyboard on top layer */
     s_keyboard = lv_keyboard_create(lv_layer_top());
+    lv_group_remove_obj(s_keyboard);
     lv_obj_set_size(s_keyboard, LV_PCT(100), LV_PCT(35));
     lv_obj_align(s_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_flag(s_keyboard, LV_OBJ_FLAG_HIDDEN);

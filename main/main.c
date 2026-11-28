@@ -4,6 +4,7 @@
 #include "board_display.h"
 #include "board_i2c.h"
 #include "board_sdcard.h"
+#include "board_usb_hid.h"
 #include "board_wifi.h"
 #include "stt_engine.h"
 #include "tts_engine.h"
@@ -76,6 +77,11 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(board_display_set_brightness(CONFIG_STARTER_DEFAULT_BRIGHTNESS));
     ESP_LOGI(TAG, "JC4880P443C (JC-ESP32P4-M3 32MB PSRAM / 16MB Flash) UI live!");
+
+    /* 7b. Initialize USB Host (Hub + HID Mouse & Keyboard on USB3 High-Speed OTG port) */
+    if (board_usb_hid_init(disp) != ESP_OK) {
+        ESP_LOGW(TAG, "USB Host HID init failed (non-fatal)");
+    }
 
     /* 8. Bring up Camera, Wi-Fi 6 & BLE asynchronously on Core 1 */
     xTaskCreatePinnedToCore(bg_peripherals_task, "bg_periph", 8192, NULL, 4, NULL, 1);

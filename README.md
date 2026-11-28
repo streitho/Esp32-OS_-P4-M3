@@ -13,7 +13,8 @@ Full-featured **ESP-IDF (v5.4.2+) + LVGL v9** firmware for the **Guition JC4880P
 | **MIPI-CSI Camera** | 15-pin MIPI-CSI (**OV02C10** / **SC2336** / **OV5647**) | `esp_video` V4L2 capture on shared I²C, live LVGL preview, ESP32-P4 HW JPEG snapshots to `/sdcard/captures/`, and HTTP MJPEG stream at `http://<ip>:8080/stream` |
 | **Wi-Fi 6 & BLE** | **ESP32-C6** via ESP-Hosted SDIO Slot 1 | Wi-Fi 6 scan/connect + NVS persistence (`CMD=19, CLK=18, D0..D3=14..17, RST=54`) + NimBLE BLE advertising & scanning over VHCI |
 | **microSD Storage** | 4-bit SDMMC Slot 0 (`LDO ch4 @ 3.3V`) | FAT32 LFN mounted at `/sdcard`; auto-creates `/sdcard/models/{tts,stt}`, `/sdcard/recordings`, `/sdcard/captures` |
-| **Linux GUI Thin Client** | **ESP32-P4 HW JPEG Decoder** + TCP stream | Streams any Linux desktop (480×800 or 800×480) over Wi-Fi 6 with live GT911 touch-back |
+| **Linux GUI Thin Client** | **ESP32-P4 HW JPEG Decoder** + TCP stream | Streams any Linux desktop (480×800 or 800×480) over Wi-Fi 6 with live GT911 touch-back + **USB-Hub Mouse & Keyboard** |
+| **USB Host (Hub + HID)** | **USB3 High-Speed USB-C OTG** (forced FS/LS Hub mode) | Connect a USB hub with mouse & keyboard: arrow cursor + scroll wheel + typing on local P4 UI (CH-DE/US), and full mouse/keyboard forwarding in Remote Desktop (`Ctrl+Alt+Esc` exits) |
 
 ---
 

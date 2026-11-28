@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esp_bit_defs.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
@@ -65,3 +66,7 @@
 #define BOARD_C6_SDIO_D2_GPIO           GPIO_NUM_16
 #define BOARD_C6_SDIO_D3_GPIO           GPIO_NUM_17
 #define BOARD_C6_RESET_GPIO             GPIO_NUM_54
+
+/* USB Host OTG: High-Speed USB-C Port (USB3: ESP_USB_P / ESP_USB_N -> USB_DWC_HS BIT0)
+ * VBUS is passively tied to USB5V_IN (shared with USB2 Full-Speed USB-C console port). */
+#define BOARD_USB_HOST_PERIPH_MAP       BIT0

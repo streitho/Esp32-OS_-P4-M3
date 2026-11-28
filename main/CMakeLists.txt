@@ -5,6 +5,7 @@ idf_component_register(
         "board_display.c"
         "board_audio.c"
         "board_sdcard.c"
+        "board_usb_hid.c"
         "board_wifi.c"
         "board_ble.c"
         "board_camera.c"

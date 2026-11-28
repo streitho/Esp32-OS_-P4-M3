@@ -17,3 +17,5 @@ dependencies:
     version: "==1.2.5"
   espressif/esp_hosted:
     version: "==2.13.1"
+  espressif/usb_host_hid:
+    version: "^1.2.0"
