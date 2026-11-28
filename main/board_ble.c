@@ -20,6 +20,9 @@ static board_ble_status_t s_status = {
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
+#if defined(CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE)
+#include "esp_hosted.h"
+#endif
 
 #define BLE_MAX_SCAN_RESULTS 8
 
@@ -131,6 +134,18 @@ esp_err_t board_ble_init(void)
 {
     if (s_status.initialized) return ESP_OK;
 
+#if defined(CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE)
+    /* Bring up ESP32-C6 BT controller over ESP-Hosted SDIO VHCI (non-fatal if C6 FW lacks BT) */
+    esp_err_t h_err = esp_hosted_bt_controller_init();
+    if (h_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_hosted_bt_controller_init returned %s (continuing)", esp_err_to_name(h_err));
+    }
+    h_err = esp_hosted_bt_controller_enable();
+    if (h_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_hosted_bt_controller_enable returned %s (continuing)", esp_err_to_name(h_err));
+    }
+#endif
+
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
         snprintf(s_status.status_msg, sizeof(s_status.status_msg),
@@ -146,7 +161,16 @@ esp_err_t board_ble_init(void)
     ble_svc_gap_device_name_set(s_status.device_name);
 #endif
 
-    nimble_port_freertos_init(ble_host_task);
+    /* Use esp_nimble_enable() directly instead of nimble_port_freertos_init() so any
+     * task-creation error is handled gracefully instead of calling abort(). */
+    err = esp_nimble_enable(ble_host_task);
+    if (err != ESP_OK) {
+        snprintf(s_status.status_msg, sizeof(s_status.status_msg),
+                 "BLE host task failed (%s)", esp_err_to_name(err));
+        ESP_LOGW(TAG, "%s", s_status.status_msg);
+        return err;
+    }
+
     s_status.initialized = true;
     snprintf(s_status.status_msg, sizeof(s_status.status_msg), "Starting ESP32-C6 BLE...");
     return ESP_OK;
