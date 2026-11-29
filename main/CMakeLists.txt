@@ -13,10 +13,12 @@ idf_component_register(
         "tts_engine.c"
         "stt_engine.c"
         "remote_display.c"
+        "ssh_client.c"
         "pocketpy.c"
         "py_engine.c"
         "ui_editor.c"
         "ui_python.c"
+        "ui_ssh_term.c"
         "ui_dashboard.c"
     INCLUDE_DIRS
         "."

@@ -111,6 +111,7 @@ static lv_obj_t *s_cursor_obj = NULL;
 
 static QueueHandle_t s_hid_evt_queue = NULL;
 static QueueHandle_t s_lv_key_queue = NULL;
+static usb_host_client_handle_t s_scan_client = NULL;
 
 static hid_slot_t s_slots[MAX_HID_SLOTS];
 static board_usb_hid_status_t s_status = {0};
@@ -122,6 +123,9 @@ static board_usb_hid_shortcut_cb_t s_shortcut_cb = NULL;
 #define LV_KEY_SENTINEL_TAB         0x10001U
 #define LV_KEY_SENTINEL_CTRL_S      0x10002U
 #define LV_KEY_SENTINEL_CTRL_ENTER  0x10003U
+#define LV_KEY_SENTINEL_CTRL_C      0x10004U
+#define LV_KEY_SENTINEL_CTRL_D      0x10005U
+#define LV_KEY_SENTINEL_CTRL_L      0x10006U
 
 /* Mouse logical screen state (protected by s_mux) */
 static int32_t s_mouse_x = BOARD_LCD_H_RES / 2;
@@ -442,6 +446,12 @@ static void process_keyboard_report(hid_slot_t *slot, const uint8_t *data, size_
             uint32_t lv_key = 0;
             if (has_ctrl && k == 0x16 /* S */) {
                 lv_key = LV_KEY_SENTINEL_CTRL_S;
+            } else if (has_ctrl && k == 0x06 /* C */) {
+                lv_key = LV_KEY_SENTINEL_CTRL_C;
+            } else if (has_ctrl && k == 0x07 /* D */) {
+                lv_key = LV_KEY_SENTINEL_CTRL_D;
+            } else if (has_ctrl && k == 0x0F /* L */) {
+                lv_key = LV_KEY_SENTINEL_CTRL_L;
             } else if (has_ctrl && (k == HID_USAGE_ENTER || k == HID_USAGE_KP_ENTER)) {
                 lv_key = LV_KEY_SENTINEL_CTRL_ENTER;
             } else if (!has_ctrl && !has_shift && k == HID_USAGE_TAB) {
@@ -719,6 +729,29 @@ static void hid_event_task(void *arg)
     }
 }
 
+static void scan_client_event_cb(const usb_host_client_event_msg_t *event_msg, void *arg)
+{
+    (void)event_msg;
+    (void)arg;
+}
+
+static void usb_str_desc_to_ascii(const usb_str_desc_t *sd, char *dst, size_t dst_sz)
+{
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (!sd || sd->bLength <= 2) return;
+    size_t nchars = (size_t)(sd->bLength - 2) / 2;
+    size_t out = 0;
+    for (size_t i = 0; i < nchars && out + 1 < dst_sz; i++) {
+        uint16_t wc = sd->wData[i];
+        if (wc == 0) break;
+        dst[out++] = (wc >= 0x20 && wc <= 0x7e) ? (char)wc : '?';
+    }
+    /* Trim trailing whitespace */
+    while (out > 0 && dst[out - 1] == ' ') out--;
+    dst[out] = '\0';
+}
+
 static void usb_host_lib_task(void *arg)
 {
     (void)arg;
@@ -728,6 +761,9 @@ static void usb_host_lib_task(void *arg)
         uint32_t event_flags = 0;
         esp_err_t err = usb_host_lib_handle_events(pdMS_TO_TICKS(50), &event_flags);
         ensure_fsls_only_mode();
+        if (s_scan_client) {
+            (void)usb_host_client_handle_events(s_scan_client, 0);
+        }
         if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
             ESP_LOGW(TAG, "usb_host_lib_handle_events: %s", esp_err_to_name(err));
         }
@@ -838,6 +874,21 @@ static void lv_kbd_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
                 (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_ENTER);
             }
             continue;
+        } else if (next_key == LV_KEY_SENTINEL_CTRL_C) {
+            if (s_shortcut_cb) {
+                (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_C);
+            }
+            continue;
+        } else if (next_key == LV_KEY_SENTINEL_CTRL_D) {
+            if (s_shortcut_cb) {
+                (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_D);
+            }
+            continue;
+        } else if (next_key == LV_KEY_SENTINEL_CTRL_L) {
+            if (s_shortcut_cb) {
+                (void)s_shortcut_cb(BOARD_USB_SHORTCUT_CTRL_L);
+            }
+            continue;
         }
 
         s_lv_active_key = next_key;
@@ -909,6 +960,21 @@ esp_err_t board_usb_hid_init(lv_display_t *disp)
     };
     ESP_RETURN_ON_ERROR(hid_host_install(&hid_cfg), TAG, "hid_host_install failed");
 
+    /* 4b. Register lightweight read-only USB Host client for scanning/listing all USB devices */
+    const usb_host_client_config_t scan_cfg = {
+        .is_synchronous = false,
+        .max_num_event_msg = 8,
+        .async = {
+            .client_event_callback = scan_client_event_cb,
+            .callback_arg = NULL,
+        },
+    };
+    esp_err_t sc_err = usb_host_client_register(&scan_cfg, &s_scan_client);
+    if (sc_err != ESP_OK) {
+        ESP_LOGW(TAG, "USB scanner client register failed: %s", esp_err_to_name(sc_err));
+        s_scan_client = NULL;
+    }
+
     /* 5. Register LVGL 9 Mouse Pointer (with arrow cursor on sys layer) + Keypad */
     if (board_display_lock(2000)) {
         lv_group_t *def_grp = lv_group_get_default();
@@ -955,6 +1021,161 @@ void board_usb_hid_get_status(board_usb_hid_status_t *out)
     portENTER_CRITICAL(&s_mux);
     *out = s_status;
     portEXIT_CRITICAL(&s_mux);
+}
+
+static bool addr_has_active_hid_slot(uint8_t addr)
+{
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (!s_slots[i].in_use || !s_slots[i].handle) continue;
+        hid_host_dev_params_t p = {0};
+        if (hid_host_device_get_params(s_slots[i].handle, &p) == ESP_OK && p.addr == addr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t board_usb_hid_scan_devices(board_usb_dev_info_t *out_list, size_t max_count)
+{
+    if (!out_list || max_count == 0 || !s_status.initialized || !s_scan_client) {
+        return 0;
+    }
+
+    uint8_t addr_list[BOARD_USB_MAX_SCAN_DEVICES];
+    int list_cap = (int)(max_count < BOARD_USB_MAX_SCAN_DEVICES ? max_count : BOARD_USB_MAX_SCAN_DEVICES);
+    int num_dev = 0;
+    if (usb_host_device_addr_list_fill(list_cap, addr_list, &num_dev) != ESP_OK || num_dev <= 0) {
+        return 0;
+    }
+
+    size_t written = 0;
+    for (int i = 0; i < num_dev && written < max_count; i++) {
+        uint8_t addr = addr_list[i];
+        usb_device_handle_t dev_hdl = NULL;
+        if (usb_host_device_open(s_scan_client, addr, &dev_hdl) != ESP_OK || !dev_hdl) {
+            continue;
+        }
+
+        board_usb_dev_info_t *d = &out_list[written];
+        memset(d, 0, sizeof(*d));
+        d->addr = addr;
+        d->hid_active = addr_has_active_hid_slot(addr);
+
+        usb_device_info_t dev_info = {0};
+        if (usb_host_device_info(dev_hdl, &dev_info) == ESP_OK) {
+            d->speed = (uint8_t)dev_info.speed;
+            usb_str_desc_to_ascii(dev_info.str_desc_manufacturer, d->manufacturer, sizeof(d->manufacturer));
+            usb_str_desc_to_ascii(dev_info.str_desc_product, d->product, sizeof(d->product));
+            usb_str_desc_to_ascii(dev_info.str_desc_serial_num, d->serial, sizeof(d->serial));
+        }
+
+        const usb_device_desc_t *dev_desc = NULL;
+        if (usb_host_get_device_descriptor(dev_hdl, &dev_desc) == ESP_OK && dev_desc) {
+            d->vid = dev_desc->idVendor;
+            d->pid = dev_desc->idProduct;
+            d->dev_class = dev_desc->bDeviceClass;
+            d->dev_subclass = dev_desc->bDeviceSubClass;
+            d->dev_proto = dev_desc->bDeviceProtocol;
+            if (d->dev_class == 0x09) {
+                d->is_hub = true;
+            }
+        }
+
+        bool has_cdc = false;
+        bool has_msc = false;
+        bool has_audio = false;
+        bool has_video = false;
+        bool has_wireless = false;
+        bool has_vendor = false;
+
+        const usb_config_desc_t *cfg_desc = NULL;
+        if (usb_host_get_active_config_descriptor(dev_hdl, &cfg_desc) == ESP_OK && cfg_desc) {
+            const uint8_t *raw = (const uint8_t *)cfg_desc;
+            size_t total = cfg_desc->wTotalLength;
+            size_t off = 0;
+            while (off + 2 <= total) {
+                uint8_t blen = raw[off];
+                uint8_t btype = raw[off + 1];
+                if (blen < 2 || off + blen > total) break;
+                if (btype == 0x04 /* INTERFACE */ && blen >= 9) {
+                    uint8_t icls = raw[off + 5];
+                    uint8_t iproto = raw[off + 7];
+                    if (icls == 0x03 /* HID */) {
+                        d->is_hid = true;
+                        if (iproto == 1) d->is_keyboard = true;
+                        else if (iproto == 2) d->is_mouse = true;
+                    } else if (icls == 0x09) {
+                        d->is_hub = true;
+                    } else if (icls == 0x02 || icls == 0x0A) {
+                        has_cdc = true;
+                    } else if (icls == 0x08) {
+                        has_msc = true;
+                    } else if (icls == 0x01) {
+                        has_audio = true;
+                    } else if (icls == 0x0E) {
+                        has_video = true;
+                    } else if (icls == 0xE0) {
+                        has_wireless = true;
+                    } else if (icls == 0xFF) {
+                        has_vendor = true;
+                    }
+                }
+                off += blen;
+            }
+        }
+
+        if (d->is_keyboard && d->is_mouse) {
+            strlcpy(d->kind, "Keyboard+Mouse", sizeof(d->kind));
+        } else if (d->is_keyboard) {
+            strlcpy(d->kind, "Keyboard", sizeof(d->kind));
+        } else if (d->is_mouse) {
+            strlcpy(d->kind, "Mouse", sizeof(d->kind));
+        } else if (d->is_hub) {
+            strlcpy(d->kind, "USB Hub", sizeof(d->kind));
+        } else if (d->is_hid) {
+            strlcpy(d->kind, "HID Device", sizeof(d->kind));
+        } else if (has_cdc) {
+            strlcpy(d->kind, "USB Serial", sizeof(d->kind));
+        } else if (has_msc) {
+            strlcpy(d->kind, "Mass Storage", sizeof(d->kind));
+        } else if (has_audio) {
+            strlcpy(d->kind, "USB Audio", sizeof(d->kind));
+        } else if (has_video) {
+            strlcpy(d->kind, "USB Camera", sizeof(d->kind));
+        } else if (has_wireless) {
+            strlcpy(d->kind, "Wireless/BT", sizeof(d->kind));
+        } else if (has_vendor) {
+            strlcpy(d->kind, "Vendor USB", sizeof(d->kind));
+        } else {
+            snprintf(d->kind, sizeof(d->kind), "USB Class 0x%02X", d->dev_class);
+        }
+
+        (void)usb_host_device_close(s_scan_client, dev_hdl);
+        written++;
+    }
+
+    ESP_LOGI(TAG, "USB bus scan found %u device(s)", (unsigned)written);
+    return written;
+}
+
+size_t board_usb_hid_rescan_bus(board_usb_dev_info_t *out_list, size_t max_count)
+{
+    if (!s_status.initialized) {
+        return 0;
+    }
+    set_last_event("Power-cycling USB OTG port to rescan bus...");
+    (void)usb_host_lib_set_root_port_power(false);
+    vTaskDelay(pdMS_TO_TICKS(250));
+    ensure_fsls_only_mode();
+    (void)usb_host_lib_set_root_port_power(true);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    ensure_fsls_only_mode();
+
+    size_t count = board_usb_hid_scan_devices(out_list, max_count);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "USB bus rescan complete: %u device(s) found", (unsigned)count);
+    set_last_event(msg);
+    return count;
 }
 
 void board_usb_hid_set_kbd_layout(board_usb_kbd_layout_t layout)

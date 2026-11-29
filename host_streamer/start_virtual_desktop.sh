@@ -14,6 +14,13 @@ HEIGHT="${HEIGHT:-480}"
 PORT="${PORT:-5909}"
 FPS="${FPS:-24}"
 QUALITY="${QUALITY:-75}"
+CODEC="${CODEC:-jpeg-tiles}"
+H264_BITRATE="${H264_BITRATE:-1000k}"
+THREADS="${THREADS:-6}"
+export OMP_NUM_THREADS="$THREADS"
+export OPENBLAS_NUM_THREADS="$THREADS"
+export CMAKE_BUILD_PARALLEL_LEVEL="$THREADS"
+export MAKEFLAGS="-j${THREADS}"
 
 Xvfb "$DISP" -screen 0 "${WIDTH}x${HEIGHT}x24" &
 XVFB_PID=$!
@@ -35,10 +42,14 @@ elif command -v aterm >/dev/null 2>&1; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$SCRIPT_DIR/linux_desktop_streamer.py" \
+exec python3 -u "$SCRIPT_DIR/linux_desktop_streamer.py" \
     --display "$DISP" \
     --width "$WIDTH" \
     --height "$HEIGHT" \
     --port "$PORT" \
     --fps "$FPS" \
-    --quality "$QUALITY"
+    --quality "$QUALITY" \
+    --codec "$CODEC" \
+    --h264-bitrate "$H264_BITRATE" \
+    --threads "$THREADS" \
+    --prefer-usb-tether

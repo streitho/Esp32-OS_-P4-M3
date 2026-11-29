@@ -15,7 +15,9 @@ Dependencies (on the Linux host):
 
 import argparse
 import io
+import ipaddress
 import os
+import re
 import shutil
 import socket
 import struct
@@ -23,7 +25,7 @@ import subprocess
 import threading
 import time
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 try:
     import mss
@@ -55,8 +57,9 @@ def open_mss_capture():
         return _TermuxXlibMSS()
 
 
-FRAME_HDR_FMT = "<4sHHI"    # magic="P4FR", width, height, payload_len
-INPUT_PKT_FMT = "<4sBBHHH"  # magic="P4IN", type, flags, x, y, keycode
+FRAME_HDR_FMT = "<4sHHI"     # magic="P4FR"/"P4TL"/"P4H2", width, height, payload_len
+TILE_RECT_FMT = "<HHHH"      # x, y, w, h (multiples of 16)
+INPUT_PKT_FMT = "<4sBBHHH"   # magic="P4IN", type, flags, x, y, keycode
 
 P4_IN_TOUCH_DOWN  = 1
 P4_IN_TOUCH_MOVE  = 2
@@ -66,6 +69,10 @@ P4_IN_MOUSE_BTN   = 5
 P4_IN_KEY_DOWN    = 6
 P4_IN_KEY_UP      = 7
 P4_IN_MOUSE_WHEEL = 8
+P4_IN_SET_CODEC   = 9
+
+CODEC_JPEG_TILES  = 0
+CODEC_H264        = 1
 
 # USB HID Usage Table (Page 0x07) -> X11 KeySym names accepted by xdotool
 HID_TO_X11_KEYSYM: dict[int, str] = {
@@ -291,7 +298,129 @@ def recv_exact(conn: socket.socket, n: int) -> bytes | None:
     return b"".join(chunks)
 
 
-def input_reader_thread(conn: socket.socket, injector: X11InputInjector, stop_evt: threading.Event):
+class StreamModeState:
+    def __init__(self, initial_codec: int):
+        self.lock = threading.Lock()
+        self.codec = initial_codec
+        self.force_keyframe = True
+
+    def set_codec(self, codec: int) -> None:
+        with self.lock:
+            new_c = CODEC_H264 if codec == CODEC_H264 else CODEC_JPEG_TILES
+            if new_c != self.codec:
+                self.codec = new_c
+                self.force_keyframe = True
+                print(f"[streamer] Switched codec -> {'H.264 Baseline' if new_c == CODEC_H264 else 'HW JPEG Dirty-Tiles'}")
+
+    def get(self) -> tuple[int, bool]:
+        with self.lock:
+            c, fk = self.codec, self.force_keyframe
+            self.force_keyframe = False
+            return c, fk
+
+
+class H264EncoderPipe:
+    """Zero-latency Constrained Baseline H.264 encoder pipe (compatible with ESP32-P4 TinyH264)."""
+
+    AUD_PREFIX = b"\x00\x00\x00\x01\x09"
+
+    def __init__(self, w: int, h: int, fps: int, bitrate: str, threads: int, conn: socket.socket,
+                 conn_lock: threading.Lock, stop_evt: threading.Event):
+        self.w = w
+        self.h = h
+        self.conn = conn
+        self.conn_lock = conn_lock
+        self.stop_evt = stop_evt
+        self._local_stop = threading.Event()
+        self.proc = None
+        self._reader = None
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("ffmpeg not found in PATH — install ffmpeg for H.264 mode")
+
+        t_cnt = max(1, int(threads))
+        cmd = [
+            ffmpeg, "-loglevel", "error", "-threads", str(t_cnt),
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{w}x{h}", "-r", str(fps), "-i", "pipe:0",
+            "-c:v", "libx264", "-threads", str(t_cnt),
+            "-profile:v", "baseline", "-level", "3.1",
+            "-preset", "ultrafast", "-tune", "zerolatency",
+            "-pix_fmt", "yuv420p",
+            "-x264-params",
+            "cabac=0:bframes=0:ref=1:8x8dct=0:weightp=0:repeat-headers=1:annexb=1:aud=1:keyint=30:min-keyint=15:sliced-threads=0:rc-lookahead=0:sync-lookahead=0",
+            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate,
+            "-f", "h264", "pipe:1",
+        ]
+        self.proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, bufsize=0
+        )
+        self._reader = threading.Thread(target=self._read_loop, daemon=True)
+        self._reader.start()
+
+    def _emit_au(self, au: bytes) -> None:
+        # Strip leading 6-byte AUD (00 00 00 01 09 xx) if present
+        if au.startswith(self.AUD_PREFIX) and len(au) > 6:
+            au = au[6:]
+        if not au or len(au) > 250000:
+            return
+        hdr = struct.pack(FRAME_HDR_FMT, b"P4H2", self.w, self.h, len(au))
+        with self.conn_lock:
+            self.conn.sendall(hdr + au)
+
+    def _read_loop(self) -> None:
+        buf = bytearray()
+        try:
+            assert self.proc and self.proc.stdout
+            while not self._local_stop.is_set() and not self.stop_evt.is_set():
+                chunk = self.proc.stdout.read1(16384) if hasattr(self.proc.stdout, "read1") else self.proc.stdout.read(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                # Split Access Units at AUD boundaries (00 00 00 01 09)
+                while True:
+                    first = buf.find(self.AUD_PREFIX)
+                    if first < 0:
+                        break
+                    if first > 0:
+                        del buf[:first]
+                    second = buf.find(self.AUD_PREFIX, 6)
+                    if second < 0:
+                        break
+                    au = bytes(buf[:second])
+                    del buf[:second]
+                    self._emit_au(au)
+        except OSError:
+            self.stop_evt.set()
+
+    def write_rgb(self, rgb_bytes: bytes) -> None:
+        if self.proc and self.proc.stdin and not self._local_stop.is_set():
+            self.proc.stdin.write(rgb_bytes)
+            self.proc.stdin.flush()
+
+    def close(self) -> None:
+        self._local_stop.set()
+        if self.proc:
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+
+
+def input_reader_thread(conn: socket.socket, injector: X11InputInjector,
+                        mode_state: StreamModeState, stop_evt: threading.Event):
     pkt_size = struct.calcsize(INPUT_PKT_FMT)
     try:
         while not stop_evt.is_set():
@@ -300,7 +429,10 @@ def input_reader_thread(conn: socket.socket, injector: X11InputInjector, stop_ev
                 break
             magic, ev_type, flags, x, y, keycode = struct.unpack(INPUT_PKT_FMT, raw)
             if magic == b"P4IN":
-                injector.handle_packet(ev_type, flags, x, y, keycode)
+                if ev_type == P4_IN_SET_CODEC:
+                    mode_state.set_codec(flags)
+                else:
+                    injector.handle_packet(ev_type, flags, x, y, keycode)
     except OSError:
         pass
     finally:
@@ -318,11 +450,75 @@ def make_test_frame(w: int, h: int, tick: int) -> Image.Image:
     return img
 
 
-def capture_loop(conn: socket.socket, args: argparse.Namespace):
-    stop_evt = threading.Event()
+USB_TETHER_IFACE_PREFIXES = ("rndis", "ncm", "usb", "enx", "eth")
+
+
+def detect_ipv4_interfaces() -> list[tuple[str, str, str]]:
+    """Return list of (iface, ip, netmask) for active non-loopback IPv4 interfaces."""
+    results: list[tuple[str, str, str]] = []
+    out = ""
+    for cmd in (["ip", "-4", "-o", "addr", "show"], ["ifconfig"]):
+        if shutil.which(cmd[0]):
+            try:
+                out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=2)
+                if out:
+                    break
+            except Exception:
+                pass
+
+    if "inet " in out and "netmask" in out:
+        cur_if = None
+        for line in out.splitlines():
+            m_if = re.match(r"^([a-zA-Z0-9_.:-]+):\s+flags=", line)
+            if m_if:
+                cur_if = m_if.group(1)
+                continue
+            if cur_if and cur_if != "lo":
+                m_ip = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)\s+netmask\s+(\d+\.\d+\.\d+\.\d+)", line)
+                if m_ip:
+                    results.append((cur_if, m_ip.group(1), m_ip.group(2)))
+    else:
+        for line in out.splitlines():
+            m = re.match(r"^\d+:\s+([a-zA-Z0-9_.:-]+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+            if m and m.group(1) != "lo":
+                net = ipaddress.IPv4Network(f"{m.group(2)}/{m.group(3)}", strict=False)
+                results.append((m.group(1), m.group(2), str(net.netmask)))
+    return results
+
+
+def is_usb_tether_local_ip(local_ip: str) -> tuple[bool, str]:
+    """Return (is_usb, iface_name) for the local IP that accepted a client socket."""
+    # Local loopback is used by termux_usb_bridge.py (direct USB-CDC to 303a:1001)
+    if local_ip == "127.0.0.1":
+        return True, "usb-cdc"
+    for iface, ip, _ in detect_ipv4_interfaces():
+        if ip == local_ip:
+            return iface.startswith(USB_TETHER_IFACE_PREFIXES), iface
+    # Fallback heuristic for standard Android USB RNDIS/NCM subnets
+    if local_ip.startswith("192.168.42."):
+        return True, "usb-tether"
+    return False, "unknown"
+
+
+def log_preferred_endpoints(port: int) -> None:
+    ifaces = detect_ipv4_interfaces()
+    usb_eps = [(i, ip) for i, ip, _ in ifaces if i.startswith(USB_TETHER_IFACE_PREFIXES)]
+    wifi_eps = [(i, ip) for i, ip, _ in ifaces if i.startswith(("wlan", "ap"))]
+    if usb_eps:
+        for iface, ip in usb_eps:
+            print(f"[streamer] PREFERRED USB-Tethering endpoint ({iface}): {ip}:{port}")
+    else:
+        print("[streamer] USB-Tethering interface (rndis0/ncm0/usb0) not active yet — will auto-prefer as soon as connected")
+    for iface, ip in wifi_eps:
+        print(f"[streamer] Fallback Wi-Fi/Hotspot endpoint ({iface}): {ip}:{port}")
+
+
+def capture_loop(conn: socket.socket, args: argparse.Namespace, ext_stop: threading.Event | None = None):
+    stop_evt = ext_stop if ext_stop is not None else threading.Event()
+    conn_lock = threading.Lock()
     frame_interval = 1.0 / max(1, args.fps)
 
-    # Ensure dimensions are multiples of 16 (required by ESP32-P4 HW JPEG decoder)
+    # Ensure dimensions are multiples of 16 (required by ESP32-P4 HW JPEG & H.264)
     out_w = (args.width // 16) * 16
     out_h = (args.height // 16) * 16
 
@@ -343,14 +539,21 @@ def capture_loop(conn: socket.socket, args: argparse.Namespace):
     else:
         print(f"[streamer] Streaming animated test pattern ({out_w}x{out_h}) @ {args.fps} FPS")
 
+    init_codec = CODEC_H264 if args.codec == "h264" else CODEC_JPEG_TILES
+    mode_state = StreamModeState(init_codec)
     injector = X11InputInjector(args.display, src_w, src_h, out_w, out_h)
-    t = threading.Thread(target=input_reader_thread, args=(conn, injector, stop_evt), daemon=True)
+    t = threading.Thread(target=input_reader_thread, args=(conn, injector, mode_state, stop_evt), daemon=True)
     t.start()
 
+    prev_img: Image.Image | None = None
+    h264_pipe: H264EncoderPipe | None = None
+    last_send_t = time.monotonic()
     tick = 0
+
     try:
         while not stop_evt.is_set():
             t0 = time.monotonic()
+            codec, force_kf = mode_state.get()
 
             if args.test_pattern:
                 img = make_test_frame(out_w, out_h, tick)
@@ -360,13 +563,75 @@ def capture_loop(conn: socket.socket, args: argparse.Namespace):
                 if img.size != (out_w, out_h):
                     img = img.resize((out_w, out_h), Image.Resampling.BILINEAR)
 
-            buf = io.BytesIO()
-            # Baseline JPEG (progressive=False) with 4:2:0 subsampling for ESP32-P4 HW decoder
-            img.save(buf, format="JPEG", quality=args.quality, subsampling="4:2:0", progressive=False, optimize=False)
-            payload = buf.getvalue()
+            if codec == CODEC_H264:
+                prev_img = None
+                if h264_pipe is None:
+                    try:
+                        h264_pipe = H264EncoderPipe(out_w, out_h, args.fps, args.h264_bitrate, args.threads,
+                                                    conn, conn_lock, stop_evt)
+                    except Exception as exc:
+                        print(f"[streamer] H.264 unavailable ({exc}); falling back to HW JPEG Dirty-Tiles")
+                        mode_state.set_codec(CODEC_JPEG_TILES)
+                        continue
+                h264_pipe.write_rgb(img.tobytes())
+                last_send_t = t0
+            else:
+                if h264_pipe is not None:
+                    h264_pipe.close()
+                    h264_pipe = None
+                    prev_img = None
 
-            hdr = struct.pack(FRAME_HDR_FMT, b"P4FR", out_w, out_h, len(payload))
-            conn.sendall(hdr + payload)
+                if args.codec == "jpeg" or prev_img is None or force_kf:
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=args.quality,
+                             subsampling="4:2:0", progressive=False, optimize=True)
+                    payload = buf.getvalue()
+                    hdr = struct.pack(FRAME_HDR_FMT, b"P4FR", out_w, out_h, len(payload))
+                    with conn_lock:
+                        conn.sendall(hdr + payload)
+                    prev_img = img
+                    last_send_t = t0
+                else:
+                    bbox = ImageChops.difference(img, prev_img).getbbox()
+                    if bbox is None:
+                        if t0 - last_send_t >= 1.0:
+                            hdr = struct.pack(FRAME_HDR_FMT, b"P4TL", out_w, out_h, 0)
+                            rect = struct.pack(TILE_RECT_FMT, 0, 0, 0, 0)
+                            with conn_lock:
+                                conn.sendall(hdr + rect)
+                            last_send_t = t0
+                    else:
+                        x0 = bbox[0] & ~15
+                        y0 = bbox[1] & ~15
+                        x1 = min(out_w, (bbox[2] + 15) & ~15)
+                        y1 = min(out_h, (bbox[3] + 15) & ~15)
+                        tw = max(16, x1 - x0)
+                        th = max(16, y1 - y0)
+                        if x0 + tw > out_w:
+                            x0 = max(0, out_w - tw)
+                        if y0 + th > out_h:
+                            y0 = max(0, out_h - th)
+
+                        if (tw * th) >= (out_w * out_h * 7) // 10:
+                            buf = io.BytesIO()
+                            img.save(buf, format="JPEG", quality=args.quality,
+                                     subsampling="4:2:0", progressive=False, optimize=True)
+                            payload = buf.getvalue()
+                            hdr = struct.pack(FRAME_HDR_FMT, b"P4FR", out_w, out_h, len(payload))
+                            with conn_lock:
+                                conn.sendall(hdr + payload)
+                        else:
+                            tile = img.crop((x0, y0, x0 + tw, y0 + th))
+                            buf = io.BytesIO()
+                            tile.save(buf, format="JPEG", quality=args.quality,
+                                      subsampling="4:2:0", progressive=False, optimize=True)
+                            payload = buf.getvalue()
+                            hdr = struct.pack(FRAME_HDR_FMT, b"P4TL", out_w, out_h, len(payload))
+                            rect = struct.pack(TILE_RECT_FMT, x0, y0, tw, th)
+                            with conn_lock:
+                                conn.sendall(hdr + rect + payload)
+                        prev_img = img
+                        last_send_t = t0
 
             tick += 1
             elapsed = time.monotonic() - t0
@@ -376,6 +641,8 @@ def capture_loop(conn: socket.socket, args: argparse.Namespace):
         print(f"[streamer] Client disconnected: {exc}")
     finally:
         stop_evt.set()
+        if h264_pipe is not None:
+            h264_pipe.close()
         if sct is not None:
             sct.close()
 
@@ -388,6 +655,12 @@ def main():
     parser.add_argument("--height", type=int, default=800, help="Output height, multiple of 16 (800 or 480)")
     parser.add_argument("--fps", type=int, default=24, help="Target FPS (default: 24)")
     parser.add_argument("--quality", type=int, default=75, help="JPEG quality 30-95 (default: 75)")
+    parser.add_argument("--codec", choices=["jpeg-tiles", "h264", "jpeg"], default="jpeg-tiles",
+                        help="Default stream codec (JC4880P443C can toggle live between jpeg-tiles and h264)")
+    parser.add_argument("--h264-bitrate", default="1000k", help="H.264 target bitrate (default: 1000k)")
+    parser.add_argument("--threads", type=int, default=6, help="Encoder CPU threads (default: 6)")
+    parser.add_argument("--prefer-usb-tether", action="store_true",
+                        help="Always prefer USB-tethered clients (rndis0/ncm0/usb0/eth0) and preempt Wi-Fi if USB connects")
     parser.add_argument("--display", default=None, help="X11 DISPLAY (e.g. :99 for Xvfb)")
     parser.add_argument("--monitor", type=int, default=1, help="mss monitor index (default: 1)")
     parser.add_argument("--test-pattern", action="store_true", help="Stream test pattern without X11")
@@ -396,17 +669,70 @@ def main():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((args.bind, args.port))
-    srv.listen(1)
+    srv.listen(4)
     print(f"[streamer] Listening on {args.bind}:{args.port} — tap 'Connect Linux GUI' on your JC4880P443C")
+    if args.prefer_usb_tether:
+        log_preferred_endpoints(args.port)
+
+    active_lock = threading.Lock()
+    active_state: dict = {"thread": None, "stop": None, "conn": None, "is_usb": False}
+
+    def run_client(c: socket.socket, peer: tuple[str, int], local_ip: str, is_usb: bool, iface: str, stop_ev: threading.Event):
+        kind = f"USB-TETHER/{iface}" if is_usb else f"NET/{iface}"
+        print(f"[streamer] Connected from {peer[0]}:{peer[1]} via {kind} ({local_ip})")
+        try:
+            capture_loop(c, args, ext_stop=stop_ev)
+        finally:
+            try:
+                c.close()
+            except OSError:
+                pass
+            with active_lock:
+                if active_state["conn"] is c:
+                    active_state["thread"] = None
+                    active_state["stop"] = None
+                    active_state["conn"] = None
+                    active_state["is_usb"] = False
+            print(f"[streamer] Session ended for {peer[0]}:{peer[1]} ({kind})")
 
     while True:
         conn, addr = srv.accept()
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        print(f"[streamer] Connected from {addr[0]}:{addr[1]}")
-        try:
-            capture_loop(conn, args)
-        finally:
-            conn.close()
+        local_ip = conn.getsockname()[0]
+        is_usb, iface = is_usb_tether_local_ip(local_ip)
+
+        with active_lock:
+            cur_t = active_state["thread"]
+            cur_alive = cur_t is not None and cur_t.is_alive()
+            if cur_alive:
+                if args.prefer_usb_tether and active_state["is_usb"] and not is_usb:
+                    print(f"[streamer] Keeping active USB-tether session; rejecting Wi-Fi client {addr[0]}:{addr[1]}")
+                    conn.close()
+                    continue
+                if args.prefer_usb_tether and is_usb and not active_state["is_usb"]:
+                    print(f"[streamer] Preempting Wi-Fi session in favor of USB-tether client {addr[0]}:{addr[1]}")
+                else:
+                    print(f"[streamer] Replacing previous session with {addr[0]}:{addr[1]}")
+                if active_state["stop"]:
+                    active_state["stop"].set()
+                if active_state["conn"]:
+                    try:
+                        active_state["conn"].shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            old_t = cur_t if cur_alive else None
+
+        if old_t is not None:
+            old_t.join(timeout=2.0)
+
+        stop_ev = threading.Event()
+        th = threading.Thread(target=run_client, args=(conn, addr, local_ip, is_usb, iface, stop_ev), daemon=True)
+        with active_lock:
+            active_state["thread"] = th
+            active_state["stop"] = stop_ev
+            active_state["conn"] = conn
+            active_state["is_usb"] = is_usb
+        th.start()
 
 
 if __name__ == "__main__":

@@ -45,6 +45,11 @@ static void init_defaults(app_prefs_t *p)
 
     strlcpy(p->py_input, "p4.mem()", sizeof(p->py_input));
 
+    snprintf(p->ssh_host, sizeof(p->ssh_host), "%s:%d",
+             CONFIG_STARTER_SSH_HOST, CONFIG_STARTER_SSH_PORT);
+    strlcpy(p->ssh_user, CONFIG_STARTER_SSH_USER, sizeof(p->ssh_user));
+    p->ssh_pass[0] = '\0';
+
     p->tts_lang = 0;
     p->tts_pitch = 130;
     p->tts_speed = 100;
@@ -59,6 +64,7 @@ static void init_defaults(app_prefs_t *p)
     p->rotation = 0;
 #endif
     p->kbd_layout = 0; /* CH-DE (QWERTZ) */
+    p->remote_codec = 0; /* HW JPEG Dirty-Tiles */
     p->active_tab = 0;
 }
 
@@ -113,6 +119,9 @@ esp_err_t app_prefs_load(void)
         read_str_key(h, "ed_file",   s_prefs.editor_file,  sizeof(s_prefs.editor_file));
         read_str_key(h, "ed_draft",  s_prefs.editor_draft, sizeof(s_prefs.editor_draft));
         read_str_key(h, "py_input",  s_prefs.py_input,     sizeof(s_prefs.py_input));
+        read_str_key(h, "ssh_host",  s_prefs.ssh_host,     sizeof(s_prefs.ssh_host));
+        read_str_key(h, "ssh_user",  s_prefs.ssh_user,     sizeof(s_prefs.ssh_user));
+        read_str_key(h, "ssh_pass",  s_prefs.ssh_pass,     sizeof(s_prefs.ssh_pass));
 
         for (int i = 0; i < APP_PREFS_REMOTE_HIST_MAX; i++) {
             char k[12];
@@ -123,6 +132,16 @@ esp_err_t app_prefs_load(void)
             char k[12];
             snprintf(k, sizeof(k), "py_h%d", i);
             read_str_key(h, k, s_prefs.py_hist[i], sizeof(s_prefs.py_hist[i]));
+        }
+        for (int i = 0; i < APP_PREFS_SSH_HIST_MAX; i++) {
+            char k[12];
+            snprintf(k, sizeof(k), "ssh_h%d", i);
+            read_str_key(h, k, s_prefs.ssh_hist[i], sizeof(s_prefs.ssh_hist[i]));
+        }
+        for (int i = 0; i < APP_PREFS_SSH_CMD_HIST_MAX; i++) {
+            char k[12];
+            snprintf(k, sizeof(k), "ssh_c%d", i);
+            read_str_key(h, k, s_prefs.ssh_cmd_hist[i], sizeof(s_prefs.ssh_cmd_hist[i]));
         }
 
         read_u8_key(h, "ed_font",    &s_prefs.editor_font, 0, 2);
@@ -139,7 +158,8 @@ esp_err_t app_prefs_load(void)
         read_u8_key(h, "mic_gain",   &s_prefs.mic_gain,   0, 42);
         read_u8_key(h, "rotation",   &s_prefs.rotation,   0, 3);
         read_u8_key(h, "kbd_layout", &s_prefs.kbd_layout, 0, 1);
-        read_u8_key(h, "active_tab", &s_prefs.active_tab, 0, 6);
+        read_u8_key(h, "rem_codec",  &s_prefs.remote_codec, 0, 1);
+        read_u8_key(h, "active_tab", &s_prefs.active_tab, 0, 7);
 
         nvs_close(h);
         ESP_LOGI(TAG, "Restored form & connection memory (remote=%s, ssid=%s, file=%s, tab=%u)",
@@ -220,6 +240,9 @@ esp_err_t app_prefs_save(void)
     changed |= write_str_if_changed(h, "ed_file",   s_prefs.editor_file,  s_committed.editor_file);
     changed |= write_str_if_changed(h, "ed_draft",  s_prefs.editor_draft, s_committed.editor_draft);
     changed |= write_str_if_changed(h, "py_input",  s_prefs.py_input,     s_committed.py_input);
+    changed |= write_str_if_changed(h, "ssh_host",  s_prefs.ssh_host,     s_committed.ssh_host);
+    changed |= write_str_if_changed(h, "ssh_user",  s_prefs.ssh_user,     s_committed.ssh_user);
+    changed |= write_str_if_changed(h, "ssh_pass",  s_prefs.ssh_pass,     s_committed.ssh_pass);
 
     for (int i = 0; i < APP_PREFS_REMOTE_HIST_MAX; i++) {
         char k[12];
@@ -230,6 +253,16 @@ esp_err_t app_prefs_save(void)
         char k[12];
         snprintf(k, sizeof(k), "py_h%d", i);
         changed |= write_str_if_changed(h, k, s_prefs.py_hist[i], s_committed.py_hist[i]);
+    }
+    for (int i = 0; i < APP_PREFS_SSH_HIST_MAX; i++) {
+        char k[12];
+        snprintf(k, sizeof(k), "ssh_h%d", i);
+        changed |= write_str_if_changed(h, k, s_prefs.ssh_hist[i], s_committed.ssh_hist[i]);
+    }
+    for (int i = 0; i < APP_PREFS_SSH_CMD_HIST_MAX; i++) {
+        char k[12];
+        snprintf(k, sizeof(k), "ssh_c%d", i);
+        changed |= write_str_if_changed(h, k, s_prefs.ssh_cmd_hist[i], s_committed.ssh_cmd_hist[i]);
     }
 
     changed |= write_u8_if_changed(h, "ed_font",    s_prefs.editor_font,          s_committed.editor_font);
@@ -243,6 +276,7 @@ esp_err_t app_prefs_save(void)
     changed |= write_u8_if_changed(h, "mic_gain",   s_prefs.mic_gain,             s_committed.mic_gain);
     changed |= write_u8_if_changed(h, "rotation",   s_prefs.rotation,             s_committed.rotation);
     changed |= write_u8_if_changed(h, "kbd_layout", s_prefs.kbd_layout,           s_committed.kbd_layout);
+    changed |= write_u8_if_changed(h, "rem_codec",  s_prefs.remote_codec,         s_committed.remote_codec);
     changed |= write_u8_if_changed(h, "active_tab", s_prefs.active_tab,           s_committed.active_tab);
 
     if (changed) {
@@ -311,5 +345,47 @@ void app_prefs_add_py_history(const char *cmd)
         strlcpy(p->py_hist[i], p->py_hist[i - 1], sizeof(p->py_hist[i]));
     }
     strlcpy(p->py_hist[0], cmd, sizeof(p->py_hist[0]));
+    (void)app_prefs_save();
+}
+
+void app_prefs_add_ssh_history(const char *endpoint)
+{
+    if (!endpoint || endpoint[0] == '\0') {
+        return;
+    }
+    app_prefs_t *p = app_prefs_get();
+    int existing = -1;
+    for (int i = 0; i < APP_PREFS_SSH_HIST_MAX; i++) {
+        if (strcmp(p->ssh_hist[i], endpoint) == 0) {
+            existing = i;
+            break;
+        }
+    }
+    int shift_from = (existing >= 0) ? existing : (APP_PREFS_SSH_HIST_MAX - 1);
+    for (int i = shift_from; i > 0; i--) {
+        strlcpy(p->ssh_hist[i], p->ssh_hist[i - 1], sizeof(p->ssh_hist[i]));
+    }
+    strlcpy(p->ssh_hist[0], endpoint, sizeof(p->ssh_hist[0]));
+    (void)app_prefs_save();
+}
+
+void app_prefs_add_ssh_cmd_history(const char *cmd)
+{
+    if (!cmd || cmd[0] == '\0') {
+        return;
+    }
+    app_prefs_t *p = app_prefs_get();
+    int existing = -1;
+    for (int i = 0; i < APP_PREFS_SSH_CMD_HIST_MAX; i++) {
+        if (strcmp(p->ssh_cmd_hist[i], cmd) == 0) {
+            existing = i;
+            break;
+        }
+    }
+    int shift_from = (existing >= 0) ? existing : (APP_PREFS_SSH_CMD_HIST_MAX - 1);
+    for (int i = shift_from; i > 0; i--) {
+        strlcpy(p->ssh_cmd_hist[i], p->ssh_cmd_hist[i - 1], sizeof(p->ssh_cmd_hist[i]));
+    }
+    strlcpy(p->ssh_cmd_hist[0], cmd, sizeof(p->ssh_cmd_hist[0]));
     (void)app_prefs_save();
 }

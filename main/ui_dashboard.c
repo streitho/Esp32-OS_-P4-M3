@@ -13,7 +13,9 @@
 #include "tts_engine.h"
 #include "ui_editor.h"
 #include "ui_python.h"
+#include "ui_ssh_term.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +35,11 @@ static lv_obj_t *s_mic_val_label = NULL;
 static lv_obj_t *s_sd_label = NULL;
 static lv_obj_t *s_usb_hid_sys_label = NULL;
 static lv_obj_t *s_usb_hid_remote_label = NULL;
+static lv_obj_t *s_usb_search_ta = NULL;
+static lv_obj_t *s_usb_dev_list_container = NULL;
+static volatile bool s_usb_scan_busy = false;
+static board_usb_dev_info_t s_usb_scanned_devs[BOARD_USB_MAX_SCAN_DEVICES];
+static size_t s_usb_scanned_count = 0;
 
 /* Speech (TTS + STT) widgets */
 static lv_obj_t *s_lang_dd = NULL;
@@ -55,6 +62,7 @@ static lv_image_dsc_t s_cam_img_dsc = {0};
 
 /* Linux Remote Display widgets */
 static lv_obj_t *s_remote_host_ta = NULL;
+static lv_obj_t *s_remote_codec_dd = NULL;
 static lv_obj_t *s_remote_status_label = NULL;
 static lv_obj_t *s_remote_hist_row = NULL;
 
@@ -121,6 +129,7 @@ static void save_form_texts_to_prefs(bool flush_now)
     if (s_tts_ta)         strlcpy(p->tts_text,    lv_textarea_get_text(s_tts_ta),         sizeof(p->tts_text));
     ui_editor_sync_prefs();
     ui_python_sync_prefs();
+    ui_ssh_term_sync_prefs();
     if (flush_now) {
         app_prefs_save();
     } else {
@@ -651,6 +660,30 @@ static void refresh_remote_hist_chips(void)
     }
 }
 
+static void on_remote_codec_changed(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    uint32_t sel = lv_dropdown_get_selected(dd);
+    remote_codec_t codec = (sel == 1) ? REMOTE_CODEC_H264_SW : REMOTE_CODEC_HW_JPEG_TILES;
+    remote_display_set_codec(codec);
+    app_prefs_get()->remote_codec = (uint8_t)codec;
+    app_prefs_save();
+}
+
+static void on_remote_usb_clicked(lv_event_t *e)
+{
+    (void)e;
+    hide_keyboard();
+    if (remote_display_is_running()) {
+        remote_display_stop();
+        return;
+    }
+    esp_err_t err = remote_display_start_usb(on_remote_status_cb);
+    if (err != ESP_OK && s_remote_status_label) {
+        lv_label_set_text_fmt(s_remote_status_label, "USB-CDC start failed: %s", esp_err_to_name(err));
+    }
+}
+
 static void on_remote_connect_clicked(lv_event_t *e)
 {
     (void)e;
@@ -817,6 +850,7 @@ static void on_rotate_clicked(lv_event_t *e)
     (void)e;
     s_rotation = (lv_display_rotation_t)((s_rotation + 1) % 4);
     lv_display_set_rotation(lv_display_get_default(), s_rotation);
+    ui_ssh_term_on_rotation(s_rotation);
     app_prefs_get()->rotation = (uint8_t)s_rotation;
     app_prefs_save();
 }
@@ -906,6 +940,167 @@ static void refresh_usb_hid_labels(void)
     }
 }
 
+static bool str_contains_ci(const char *hay, const char *needle)
+{
+    if (!needle || needle[0] == '\0') return true;
+    if (!hay || hay[0] == '\0') return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p != '\0'; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] != '\0' &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static bool usb_dev_matches_query(const board_usb_dev_info_t *d, const char *q)
+{
+    if (!q || q[0] == '\0') return true;
+    if (str_contains_ci(d->kind, q) ||
+        str_contains_ci(d->product, q) ||
+        str_contains_ci(d->manufacturer, q) ||
+        str_contains_ci(d->serial, q)) {
+        return true;
+    }
+    char vidpid[24];
+    snprintf(vidpid, sizeof(vidpid), "%04X:%04X", d->vid, d->pid);
+    if (str_contains_ci(vidpid, q)) return true;
+    if (str_contains_ci("other", q) && !d->is_keyboard && !d->is_mouse && !d->is_hub) return true;
+    if (str_contains_ci("hid", q) && d->is_hid) return true;
+    return false;
+}
+
+static void render_usb_device_list(void)
+{
+    if (!s_usb_dev_list_container) return;
+    lv_obj_clean(s_usb_dev_list_container);
+
+    const char *q = s_usb_search_ta ? lv_textarea_get_text(s_usb_search_ta) : "";
+    size_t shown = 0;
+
+    for (size_t i = 0; i < s_usb_scanned_count; i++) {
+        const board_usb_dev_info_t *d = &s_usb_scanned_devs[i];
+        if (!usb_dev_matches_query(d, q)) continue;
+        shown++;
+
+        lv_obj_t *item = lv_obj_create(s_usb_dev_list_container);
+        lv_obj_set_width(item, LV_PCT(100));
+        lv_obj_set_height(item, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(item, lv_color_hex(0x111827), 0);
+        lv_obj_set_style_border_color(item, d->hid_active ? lv_color_hex(0x22C55E) : lv_color_hex(0x334155), 0);
+        lv_obj_set_style_border_width(item, 1, 0);
+        lv_obj_set_style_radius(item, 8, 0);
+        lv_obj_set_style_pad_all(item, 8, 0);
+        lv_obj_set_style_pad_row(item, 2, 0);
+        lv_obj_set_flex_flow(item, LV_FLEX_FLOW_COLUMN);
+
+        const char *spd = (d->speed == 0) ? "LS" : (d->speed == 1) ? "FS" : "HS";
+        const char *name = d->product[0] ? d->product :
+                           (d->manufacturer[0] ? d->manufacturer : "Unnamed USB Device");
+
+        lv_obj_t *l1 = lv_label_create(item);
+        lv_label_set_long_mode(l1, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l1, LV_PCT(100));
+        lv_obj_set_style_text_color(l1, d->hid_active ? lv_color_hex(0x86EFAC) : lv_color_hex(0xE2E8F0), 0);
+        lv_label_set_text_fmt(l1, "[%s] %s%s",
+                              d->kind, name, d->hid_active ? "  (ACTIVE)" : "");
+
+        lv_obj_t *l2 = lv_label_create(item);
+        lv_label_set_long_mode(l2, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l2, LV_PCT(100));
+        lv_obj_set_style_text_color(l2, lv_color_hex(0x94A3B8), 0);
+        if (d->manufacturer[0] && d->product[0]) {
+            lv_label_set_text_fmt(l2, "Addr #%u  |  %04X:%04X  |  %s  |  Mfr: %s",
+                                  (unsigned)d->addr, d->vid, d->pid, spd, d->manufacturer);
+        } else {
+            lv_label_set_text_fmt(l2, "Addr #%u  |  %04X:%04X  |  %s  |  Class: 0x%02X",
+                                  (unsigned)d->addr, d->vid, d->pid, spd, (unsigned)d->dev_class);
+        }
+    }
+
+    if (shown == 0) {
+        lv_obj_t *l = lv_label_create(s_usb_dev_list_container);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_obj_set_style_text_color(l, lv_color_hex(0x94A3B8), 0);
+        if (s_usb_scanned_count == 0) {
+            lv_label_set_text(l, "No USB devices detected. Plug mouse/keyboard/hub into High-Speed USB-C OTG port and tap Scan USB.");
+        } else {
+            lv_label_set_text_fmt(l, "No USB devices match filter '%s' (%u attached total).",
+                                  q ? q : "", (unsigned)s_usb_scanned_count);
+        }
+    }
+}
+
+static void usb_scan_task(void *arg)
+{
+    bool power_cycle = (arg != NULL);
+    board_usb_dev_info_t devs[BOARD_USB_MAX_SCAN_DEVICES];
+    size_t count = power_cycle
+        ? board_usb_hid_rescan_bus(devs, BOARD_USB_MAX_SCAN_DEVICES)
+        : board_usb_hid_scan_devices(devs, BOARD_USB_MAX_SCAN_DEVICES);
+
+    if (board_display_lock(500)) {
+        s_usb_scanned_count = count;
+        if (count > 0) {
+            memcpy(s_usb_scanned_devs, devs, count * sizeof(board_usb_dev_info_t));
+        }
+        render_usb_device_list();
+        board_display_unlock();
+    }
+    s_usb_scan_busy = false;
+    vTaskDelete(NULL);
+}
+
+static void start_usb_scan(bool power_cycle)
+{
+    if (s_usb_scan_busy) return;
+    s_usb_scan_busy = true;
+    if (s_usb_dev_list_container) {
+        lv_obj_clean(s_usb_dev_list_container);
+        lv_obj_t *l = lv_label_create(s_usb_dev_list_container);
+        lv_label_set_text(l, power_cycle
+                              ? "Power-cycling USB OTG port & scanning all USB devices..."
+                              : "Scanning USB bus for attached devices...");
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFACC15), 0);
+    }
+    xTaskCreate(usb_scan_task, "usb_scan", 6144, power_cycle ? (void *)1 : NULL, 4, NULL);
+}
+
+static void on_usb_scan_clicked(lv_event_t *e)
+{
+    (void)e;
+    start_usb_scan(false);
+}
+
+static void on_usb_rescan_bus_clicked(lv_event_t *e)
+{
+    (void)e;
+    start_usb_scan(true);
+}
+
+static void on_usb_search_changed(lv_event_t *e)
+{
+    (void)e;
+    render_usb_device_list();
+}
+
+static void on_usb_filter_chip_clicked(lv_event_t *e)
+{
+    const char *flt = (const char *)lv_event_get_user_data(e);
+    if (s_usb_search_ta) {
+        lv_textarea_set_text(s_usb_search_ta, flt ? flt : "");
+    }
+    if (s_usb_scanned_count == 0) {
+        start_usb_scan(false);
+    } else {
+        render_usb_device_list();
+    }
+}
+
 static void on_kbd_layout_changed(lv_event_t *e)
 {
     lv_obj_t *dd = lv_event_get_target(e);
@@ -926,13 +1121,22 @@ static void on_tab_changed(lv_event_t *e)
 static bool on_usb_shortcut_cb(board_usb_shortcut_t shortcut)
 {
     if (shortcut == BOARD_USB_SHORTCUT_TAB) {
-        return ui_python_handle_tab();
+        return ui_python_handle_tab() || ui_ssh_term_handle_tab();
     }
     if (shortcut == BOARD_USB_SHORTCUT_CTRL_S) {
         return ui_editor_save_now();
     }
     if (shortcut == BOARD_USB_SHORTCUT_CTRL_ENTER) {
-        return ui_python_handle_run_shortcut();
+        return ui_python_handle_run_shortcut() || ui_ssh_term_handle_run_shortcut();
+    }
+    if (shortcut == BOARD_USB_SHORTCUT_CTRL_C) {
+        return ui_ssh_term_handle_ctrl(0x03);
+    }
+    if (shortcut == BOARD_USB_SHORTCUT_CTRL_D) {
+        return ui_ssh_term_handle_ctrl(0x04);
+    }
+    if (shortcut == BOARD_USB_SHORTCUT_CTRL_L) {
+        return ui_ssh_term_handle_ctrl(0x0c);
     }
     return false;
 }
@@ -1186,7 +1390,10 @@ static void build_linux_tab(lv_obj_t *tab)
     style_tab_page(tab);
     const app_prefs_t *prefs = app_prefs_get();
 
-    lv_obj_t *remote_card = create_card(tab, "Linux GUI Thin Client (HW JPEG + Touch/USB HID)");
+    remote_codec_t saved_codec = (prefs->remote_codec == 1) ? REMOTE_CODEC_H264_SW : REMOTE_CODEC_HW_JPEG_TILES;
+    remote_display_set_codec(saved_codec);
+
+    lv_obj_t *remote_card = create_card(tab, "Linux GUI Thin Client (HW JPEG Tiles / H.264)");
 
     s_remote_status_label = lv_label_create(remote_card);
     lv_label_set_long_mode(s_remote_status_label, LV_LABEL_LONG_WRAP);
@@ -1207,10 +1414,29 @@ static void build_linux_tab(lv_obj_t *tab)
     lv_textarea_set_text(s_remote_host_ta, prefs->remote_host);
     lv_obj_add_event_cb(s_remote_host_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
 
-    lv_obj_t *remote_btn = lv_button_create(remote_card);
+    lv_obj_t *crow = create_row(remote_card);
+    lv_obj_t *clbl = lv_label_create(crow);
+    lv_label_set_text(clbl, "Codec:");
+    lv_obj_set_style_pad_top(clbl, 8, 0);
+
+    s_remote_codec_dd = lv_dropdown_create(crow);
+    lv_dropdown_set_options(s_remote_codec_dd,
+                            "HW JPEG (Dirty Tiles - Fast)\n"
+                            "H.264 Baseline (SW Dec - High Comp)");
+    lv_dropdown_set_selected(s_remote_codec_dd, saved_codec == REMOTE_CODEC_H264_SW ? 1 : 0);
+    lv_obj_set_width(s_remote_codec_dd, 270);
+    lv_obj_add_event_cb(s_remote_codec_dd, on_remote_codec_changed, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *rbtns = create_row(remote_card);
+    lv_obj_t *remote_btn = lv_button_create(rbtns);
     lv_obj_set_style_bg_color(remote_btn, lv_color_hex(0x0284C7), 0);
     lv_obj_add_event_cb(remote_btn, on_remote_connect_clicked, LV_EVENT_CLICKED, NULL);
-    lv_label_set_text(lv_label_create(remote_btn), "Connect Linux GUI");
+    lv_label_set_text(lv_label_create(remote_btn), "Connect Wi-Fi");
+
+    lv_obj_t *usb_btn = lv_button_create(rbtns);
+    lv_obj_set_style_bg_color(usb_btn, lv_color_hex(0x16A34A), 0);
+    lv_obj_add_event_cb(usb_btn, on_remote_usb_clicked, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(lv_label_create(usb_btn), "Connect USB-CDC");
 
     /* Recent saved Linux connections quick-tap chips */
     s_remote_hist_row = create_row(remote_card);
@@ -1357,13 +1583,60 @@ static void build_system_tab(lv_obj_t *tab)
     lv_obj_add_event_cb(sd_btn, on_sd_mount_clicked, LV_EVENT_CLICKED, NULL);
     lv_label_set_text(lv_label_create(sd_btn), "Mount / Refresh SD");
 
-    /* USB Host (Hub + Mouse + Keyboard) Card */
-    lv_obj_t *usb_card = create_card(tab, "USB Host (Hub / Mouse / Keyboard)");
+    /* USB Host (Hub + Mouse + Keyboard + USB Device Search) Card */
+    lv_obj_t *usb_card = create_card(tab, "USB Host & Device Search (Mouse / Kbd / Any USB)");
     s_usb_hid_sys_label = lv_label_create(usb_card);
     lv_label_set_long_mode(s_usb_hid_sys_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_usb_hid_sys_label, LV_PCT(100));
     lv_obj_set_style_text_color(s_usb_hid_sys_label, lv_color_hex(0xCBD5E1), 0);
     lv_label_set_text(s_usb_hid_sys_label, "Initializing USB Host...");
+
+    /* USB Device Search / Filter box */
+    s_usb_search_ta = lv_textarea_create(usb_card);
+    lv_textarea_set_one_line(s_usb_search_ta, true);
+    lv_obj_set_width(s_usb_search_ta, LV_PCT(100));
+    lv_textarea_set_placeholder_text(s_usb_search_ta, "Search USB device (mouse, keyboard, hub, VID:PID, name)...");
+    lv_obj_add_event_cb(s_usb_search_ta, on_ta_keyboard_event, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(s_usb_search_ta, on_usb_search_changed, LV_EVENT_VALUE_CHANGED, NULL);
+
+    /* Quick filter chips + Scan / Rescan buttons */
+    lv_obj_t *urow = create_row(usb_card);
+    lv_obj_t *uscan_btn = lv_button_create(urow);
+    lv_obj_set_style_bg_color(uscan_btn, lv_color_hex(0x1D4ED8), 0);
+    lv_obj_add_event_cb(uscan_btn, on_usb_scan_clicked, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(lv_label_create(uscan_btn), "Scan USB");
+
+    lv_obj_t *urescan_btn = lv_button_create(urow);
+    lv_obj_set_style_bg_color(urescan_btn, lv_color_hex(0xB45309), 0);
+    lv_obj_add_event_cb(urescan_btn, on_usb_rescan_bus_clicked, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(lv_label_create(urescan_btn), "Rescan Bus");
+
+    static const struct { const char *lbl; const char *flt; } k_usb_filters[] = {
+        {"All",      ""},
+        {"Mouse",    "mouse"},
+        {"Keyboard", "keyboard"},
+        {"Hub",      "hub"},
+        {"HID",      "hid"},
+        {"Other",    "other"},
+    };
+    lv_obj_t *ufrow = create_row(usb_card);
+    for (size_t i = 0; i < sizeof(k_usb_filters) / sizeof(k_usb_filters[0]); i++) {
+        lv_obj_t *fb = lv_button_create(ufrow);
+        lv_obj_set_style_bg_color(fb, lv_color_hex(0x263147), 0);
+        lv_obj_set_style_pad_hor(fb, 8, 0);
+        lv_obj_set_style_pad_ver(fb, 4, 0);
+        lv_obj_set_style_radius(fb, 8, 0);
+        lv_obj_add_event_cb(fb, on_usb_filter_chip_clicked, LV_EVENT_CLICKED, (void *)k_usb_filters[i].flt);
+        lv_label_set_text(lv_label_create(fb), k_usb_filters[i].lbl);
+    }
+
+    s_usb_dev_list_container = lv_obj_create(usb_card);
+    lv_obj_remove_style_all(s_usb_dev_list_container);
+    lv_obj_set_width(s_usb_dev_list_container, LV_PCT(100));
+    lv_obj_set_height(s_usb_dev_list_container, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_usb_dev_list_container, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_usb_dev_list_container, 6, 0);
+    render_usb_device_list();
 
     lv_obj_t *krow = create_row(usb_card);
     lv_obj_t *klbl = lv_label_create(krow);
@@ -1423,7 +1696,7 @@ void ui_dashboard_create(lv_display_t *disp)
     lv_label_set_text(s_sys_label, "Initializing telemetry...");
     lv_obj_set_style_text_color(s_sys_label, lv_color_hex(0x94A3B8), 0);
 
-    /* Main 7-Tab Interface */
+    /* Main 8-Tab Interface */
     s_tabview = lv_tabview_create(scr);
     lv_tabview_set_tab_bar_size(s_tabview, 42);
     lv_obj_set_width(s_tabview, LV_PCT(100));
@@ -1436,6 +1709,7 @@ void ui_dashboard_create(lv_display_t *disp)
     lv_obj_t *tab_linux  = lv_tabview_add_tab(s_tabview, "Linux");
     lv_obj_t *tab_notes  = lv_tabview_add_tab(s_tabview, "Notes");
     lv_obj_t *tab_py     = lv_tabview_add_tab(s_tabview, "Py");
+    lv_obj_t *tab_ssh    = lv_tabview_add_tab(s_tabview, "SSH");
     lv_obj_t *tab_net    = lv_tabview_add_tab(s_tabview, "Net");
     lv_obj_t *tab_sys    = lv_tabview_add_tab(s_tabview, "Sys");
 
@@ -1444,12 +1718,14 @@ void ui_dashboard_create(lv_display_t *disp)
     build_linux_tab(tab_linux);
     ui_editor_build_tab(tab_notes, on_ta_keyboard_event, on_editor_run_py);
     ui_python_build_tab(tab_py, on_ta_keyboard_event);
+    ui_ssh_term_build_tab(tab_ssh, on_ta_keyboard_event);
+    ui_ssh_term_on_rotation(s_rotation);
     build_network_tab(tab_net);
     build_system_tab(tab_sys);
 
     sync_speech_host_cfg();
 
-    if (prefs->active_tab < 7) {
+    if (prefs->active_tab < 8) {
         lv_tabview_set_active(s_tabview, prefs->active_tab, LV_ANIM_OFF);
     }
 
