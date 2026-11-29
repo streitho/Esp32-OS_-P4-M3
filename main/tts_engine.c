@@ -2,13 +2,16 @@
 #include "board_audio.h"
 #include "board_pins.h"
 #include "board_wifi.h"
+#include "flite_esp.h"
 
 #include <ctype.h>
 #include <dirent.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "esp_heap_caps.h"
@@ -215,10 +218,21 @@ typedef struct {
 } tts_loaded_model_t;
 
 static tts_loaded_model_t s_model = {0};
+
+/* CMU Flite state (all heap allocations routed to 32 MB PSRAM via cst_alloc_esp.c) */
+static cst_voice *s_flite_builtin = NULL;
+static cst_voice *s_flite_sd = NULL;
+static char s_flite_sd_path[128] = {0};
+static char s_flite_sd_filename[64] = {0};
+static char s_flite_sd_name[32] = {0};
+static char s_flite_sd_lang[8] = {0};
+static uint32_t s_flite_sd_size_kb = 0;
+
 static tts_config_t s_cfg = {
     .lang = TTS_LANG_GSW,
     .pitch_hz = 128,
     .speed_pct = 100,
+    .use_flite = true,
     .use_lan_bridge = false,
     .lan_host = CONFIG_STARTER_SPEECH_HOST,
     .lan_port = CONFIG_STARTER_SPEECH_PORT,
@@ -226,6 +240,59 @@ static tts_config_t s_cfg = {
 static SemaphoreHandle_t s_tts_mutex = NULL;
 static volatile bool s_busy = false;
 static volatile bool s_abort = false;
+
+static int flite_audio_stream_cb(const cst_wave *w, int start, int size,
+                                 int last, cst_audio_streaming_info *asi)
+{
+    (void)last;
+    (void)asi;
+    if (s_abort) {
+        return CST_AUDIO_STREAM_STOP;
+    }
+    if (w && w->samples && size > 0) {
+        uint32_t sr = (w->sample_rate > 0) ? (uint32_t)w->sample_rate : 8000U;
+        if (board_audio_play_pcm_mono(&w->samples[start], (size_t)size, sr) != ESP_OK || s_abort) {
+            return CST_AUDIO_STREAM_STOP;
+        }
+    }
+    return s_abort ? CST_AUDIO_STREAM_STOP : CST_AUDIO_STREAM_CONT;
+}
+
+static void flite_attach_streaming(cst_voice *v)
+{
+    if (!v) return;
+    cst_audio_streaming_info *asi = new_audio_streaming_info();
+    if (!asi) return;
+    asi->min_buffsize = 1024;
+    asi->asc = flite_audio_stream_cb;
+    asi->userdata = NULL;
+    feat_set(v->features, "streaming_info", audio_streaming_info_val(asi));
+}
+
+static void ensure_flite_initialized(void)
+{
+    flite_esp_init();
+    if (!s_flite_builtin) {
+        s_flite_builtin = register_cmu_us_kal(NULL);
+        if (s_flite_builtin) {
+            flite_attach_streaming(s_flite_builtin);
+            ESP_LOGI(TAG, "CMU Flite built-in voice 'cmu_us_kal' ready");
+        }
+    }
+}
+
+static void free_flite_sd_voice(void)
+{
+    if (s_flite_sd) {
+        delete_voice(s_flite_sd);
+        s_flite_sd = NULL;
+    }
+    s_flite_sd_path[0] = '\0';
+    s_flite_sd_filename[0] = '\0';
+    s_flite_sd_name[0] = '\0';
+    s_flite_sd_lang[0] = '\0';
+    s_flite_sd_size_kb = 0;
+}
 
 static void free_loaded_model(void)
 {
@@ -269,15 +336,89 @@ static tts_lang_t code_to_lang(const char *code)
     return TTS_LANG_GSW;
 }
 
+static bool is_flitevox_path(const char *path)
+{
+    if (!path) return false;
+    const char *ext = strrchr(path, '.');
+    return ext && strcasecmp(ext, ".flitevox") == 0;
+}
+
+static bool has_flitevox_magic(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char hdr[32] = {0};
+    size_t n = fread(hdr, 1, 25, f);
+    fclose(f);
+    return (n >= 20 && strncmp(hdr, "CMU_FLITE_CG_VOXDATA", 20) == 0);
+}
+
+static esp_err_t load_flitevox_file(const char *path)
+{
+    struct stat st = {0};
+    uint32_t size_kb = 0;
+    if (stat(path, &st) != 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    size_kb = (uint32_t)((st.st_size + 1023) / 1024);
+
+    if (!has_flitevox_magic(path)) {
+        ESP_LOGW(TAG, "Invalid .flitevox header in %s", path);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (s_tts_mutex) xSemaphoreTake(s_tts_mutex, portMAX_DELAY);
+    ensure_flite_initialized();
+
+    cst_voice * volatile loaded = NULL;
+    jmp_buf jb;
+    jmp_buf * volatile prev_jmp = cst_errjmp;
+    cst_errjmp = &jb;
+    if (setjmp(jb) == 0) {
+        loaded = flite_voice_load(path);
+    } else {
+        ESP_LOGE(TAG, "Flite error while loading %s", path);
+        loaded = NULL;
+    }
+    cst_errjmp = prev_jmp;
+
+    if (!loaded) {
+        if (s_tts_mutex) xSemaphoreGive(s_tts_mutex);
+        return ESP_FAIL;
+    }
+
+    free_flite_sd_voice();
+    s_flite_sd = loaded;
+    flite_attach_streaming(s_flite_sd);
+    s_flite_sd_size_kb = size_kb;
+    strlcpy(s_flite_sd_path, path, sizeof(s_flite_sd_path));
+    const char *slash = strrchr(path, '/');
+    strlcpy(s_flite_sd_filename, slash ? (slash + 1) : path, sizeof(s_flite_sd_filename));
+    const char *vname = flite_get_param_string(s_flite_sd->features, "name", s_flite_sd_filename);
+    snprintf(s_flite_sd_name, sizeof(s_flite_sd_name), "Flite: %.24s", vname ? vname : s_flite_sd_filename);
+    const char *vlang = flite_get_param_string(s_flite_sd->features, "language", "en");
+    strlcpy(s_flite_sd_lang, (vlang && vlang[0]) ? vlang : "en", sizeof(s_flite_sd_lang));
+    s_cfg.use_flite = true;
+
+    if (s_tts_mutex) xSemaphoreGive(s_tts_mutex);
+    ESP_LOGI(TAG, "Loaded SD Flite voice '%s' [%s] (%lu KB in PSRAM)",
+             s_flite_sd_name, s_flite_sd_lang, (unsigned long)size_kb);
+    return ESP_OK;
+}
+
 esp_err_t tts_engine_load_model_file(const char *path)
 {
     if (!path || !path[0]) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (is_flitevox_path(path)) {
+        return load_flitevox_file(path);
+    }
+
     FILE *f = fopen(path, "rb");
     if (!f) {
-        ESP_LOGI(TAG, "No SD TTS model at %s (using built-in formant voice)", path);
+        ESP_LOGI(TAG, "No SD TTS model at %s", path);
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -375,11 +516,38 @@ size_t tts_engine_scan_sd_models(tts_model_info_t *out_list, size_t max_items)
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL && count < max_items) {
         const char *ext = strrchr(ent->d_name, '.');
-        if (!ext || strcmp(ext, ".p4tts") != 0) {
+        if (!ext) {
             continue;
         }
         char full[300];
         snprintf(full, sizeof(full), "%s/%.255s", BOARD_SD_TTS_MODEL_DIR, ent->d_name);
+
+        if (strcasecmp(ext, ".flitevox") == 0) {
+            if (!has_flitevox_magic(full)) continue;
+            struct stat st = {0};
+            tts_model_info_t *info = &out_list[count++];
+            memset(info, 0, sizeof(*info));
+            strlcpy(info->filename, ent->d_name, sizeof(info->filename));
+            strlcpy(info->full_path, full, sizeof(info->full_path));
+            strlcpy(info->lang, "en", sizeof(info->lang));
+            char stem[28];
+            size_t slen = (size_t)(ext - ent->d_name);
+            if (slen >= sizeof(stem)) slen = sizeof(stem) - 1;
+            memcpy(stem, ent->d_name, slen);
+            stem[slen] = '\0';
+            snprintf(info->name, sizeof(info->name), "Flite: %.24s", stem);
+            info->sample_rate = BOARD_AUDIO_SAMPLE_RATE;
+            info->loaded_from_sd = true;
+            info->is_flite = true;
+            if (stat(full, &st) == 0) {
+                info->file_size_kb = (uint32_t)((st.st_size + 1023) / 1024);
+            }
+            continue;
+        }
+
+        if (strcasecmp(ext, ".p4tts") != 0) {
+            continue;
+        }
         FILE *f = fopen(full, "rb");
         if (!f) continue;
 
@@ -400,6 +568,7 @@ size_t tts_engine_scan_sd_models(tts_model_info_t *out_list, size_t max_items)
         info->sample_rate = hdr.sample_rate;
         info->unit_count = hdr.unit_count;
         info->loaded_from_sd = true;
+        info->is_flite = false;
         if (stat(full, &st) == 0) {
             info->file_size_kb = (uint32_t)((st.st_size + 1023) / 1024);
         }
@@ -415,7 +584,22 @@ esp_err_t tts_engine_set_language(tts_lang_t lang)
     }
     s_cfg.lang = lang;
 
-    /* Try auto-loading /sdcard/models/tts/<lang>.p4tts */
+    /* Auto-load /sdcard/models/tts/<lang>.flitevox (or first *.flitevox if none loaded yet) */
+    char flite_path[128];
+    snprintf(flite_path, sizeof(flite_path), "%s/%s.flitevox", BOARD_SD_TTS_MODEL_DIR, tts_lang_to_code(lang));
+    if (load_flitevox_file(flite_path) != ESP_OK && !s_flite_sd) {
+        tts_model_info_t found[8];
+        size_t n = tts_engine_scan_sd_models(found, 8);
+        for (size_t i = 0; i < n; i++) {
+            if (found[i].is_flite) {
+                if (load_flitevox_file(found[i].full_path) == ESP_OK) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Also try auto-loading /sdcard/models/tts/<lang>.p4tts for formant/clip fallback */
     char expected[128];
     snprintf(expected, sizeof(expected), "%s/%s.p4tts", BOARD_SD_TTS_MODEL_DIR, tts_lang_to_code(lang));
     if (tts_engine_load_model_file(expected) == ESP_OK) {
@@ -437,6 +621,25 @@ tts_lang_t tts_engine_get_language(void)
 void tts_engine_get_active_model(tts_model_info_t *out_info)
 {
     memset(out_info, 0, sizeof(*out_info));
+    if (s_cfg.use_flite) {
+        out_info->is_flite = true;
+        if (s_flite_sd) {
+            strlcpy(out_info->filename, s_flite_sd_filename, sizeof(out_info->filename));
+            strlcpy(out_info->full_path, s_flite_sd_path, sizeof(out_info->full_path));
+            strlcpy(out_info->lang, s_flite_sd_lang[0] ? s_flite_sd_lang : "en", sizeof(out_info->lang));
+            strlcpy(out_info->name, s_flite_sd_name, sizeof(out_info->name));
+            out_info->sample_rate = (uint32_t)flite_get_param_int(s_flite_sd->features, "sample_rate", BOARD_AUDIO_SAMPLE_RATE);
+            out_info->file_size_kb = s_flite_sd_size_kb;
+            out_info->loaded_from_sd = true;
+        } else {
+            strlcpy(out_info->filename, "cmu_us_kal", sizeof(out_info->filename));
+            strlcpy(out_info->lang, "en", sizeof(out_info->lang));
+            strlcpy(out_info->name, "CMU Flite (cmu_us_kal)", sizeof(out_info->name));
+            out_info->sample_rate = 8000U;
+            out_info->loaded_from_sd = false;
+        }
+        return;
+    }
     if (s_model.loaded_from_sd) {
         strlcpy(out_info->filename, s_model.filename, sizeof(out_info->filename));
         strlcpy(out_info->full_path, s_model.full_path, sizeof(out_info->full_path));
@@ -446,12 +649,14 @@ void tts_engine_get_active_model(tts_model_info_t *out_info)
         out_info->file_size_kb = s_model.file_size_kb;
         out_info->unit_count = s_model.hdr.unit_count;
         out_info->loaded_from_sd = true;
+        out_info->is_flite = false;
     } else {
         strlcpy(out_info->filename, "builtin", sizeof(out_info->filename));
         strlcpy(out_info->lang, tts_lang_to_code(s_cfg.lang), sizeof(out_info->lang));
         snprintf(out_info->name, sizeof(out_info->name), "Built-in %s Formant", tts_lang_to_code(s_cfg.lang));
         out_info->sample_rate = BOARD_AUDIO_SAMPLE_RATE;
         out_info->loaded_from_sd = false;
+        out_info->is_flite = false;
     }
 }
 
@@ -482,8 +687,9 @@ esp_err_t tts_engine_init(void)
     if (!s_tts_mutex) {
         return ESP_ERR_NO_MEM;
     }
-    /* Auto-load Swiss German SD model if present */
-    tts_engine_set_language(TTS_LANG_GSW);
+    ensure_flite_initialized();
+    /* Auto-load SD .flitevox / .p4tts models if present */
+    tts_engine_set_language(s_cfg.lang);
     return ESP_OK;
 }
 
@@ -1052,6 +1258,85 @@ static esp_err_t try_lan_neural_tts(const char *utf8_text)
     return err;
 }
 
+static void flite_transliterate_ascii(const char *src, char *dst, size_t dst_size)
+{
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 2 < dst_size; ) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == 0xC3 && src[i + 1] != '\0') {
+            unsigned char c2 = (unsigned char)src[i + 1];
+            const char *rep = NULL;
+            switch (c2) {
+                case 0x84: rep = "Ae"; break; /* Ä */
+                case 0xA4: rep = "ae"; break; /* ä */
+                case 0x96: rep = "Oe"; break; /* Ö */
+                case 0xB6: rep = "oe"; break; /* ö */
+                case 0x9C: rep = "Ue"; break; /* Ü */
+                case 0xBC: rep = "ue"; break; /* ü */
+                case 0x9F: rep = "ss"; break; /* ß */
+                case 0xA9: case 0xA8: case 0xAA: rep = "e"; break;
+                case 0xA0: case 0xA1: case 0xA2: rep = "a"; break;
+                default: break;
+            }
+            if (rep) {
+                while (*rep && j + 1 < dst_size) dst[j++] = *rep++;
+                i += 2;
+                continue;
+            }
+            i += 2;
+            continue;
+        }
+        if (c < 128) {
+            dst[j++] = (char)c;
+            i++;
+        } else {
+            i++;
+        }
+    }
+    dst[j] = '\0';
+}
+
+static esp_err_t speak_with_flite(const char *utf8_text)
+{
+    ensure_flite_initialized();
+    cst_voice *v = s_flite_sd ? s_flite_sd : s_flite_builtin;
+    if (!v) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* Apply speed & pitch sliders to the active Flite voice */
+    float stretch = 100.0f / (float)(s_cfg.speed_pct > 0 ? s_cfg.speed_pct : 100);
+    if (stretch < 0.5f) stretch = 0.5f;
+    if (stretch > 2.0f) stretch = 2.0f;
+    flite_feat_set_float(v->features, "duration_stretch", stretch);
+    flite_feat_set_float(v->features, "int_f0_target_mean", (float)s_cfg.pitch_hz);
+
+    /* Transliterate umlauts to ASCII for usenglish voices; preserve UTF-8 for grapheme voices */
+    const char *vlang = flite_get_param_string(v->features, "language", "eng");
+    bool is_grapheme = (vlang && strstr(vlang, "grapheme") != NULL);
+    char ascii_buf[512];
+    const char *speak_str = utf8_text;
+    if (!is_grapheme) {
+        flite_transliterate_ascii(utf8_text, ascii_buf, sizeof(ascii_buf));
+        if (ascii_buf[0] != '\0') {
+            speak_str = ascii_buf;
+        }
+    }
+
+    volatile esp_err_t res = ESP_OK;
+    jmp_buf jb;
+    jmp_buf * volatile prev_jmp = cst_errjmp;
+    cst_errjmp = &jb;
+    if (setjmp(jb) == 0) {
+        flite_text_to_speech(speak_str, v, "stream");
+    } else {
+        ESP_LOGE(TAG, "CMU Flite synthesis aborted on internal error");
+        res = ESP_FAIL;
+    }
+    cst_errjmp = prev_jmp;
+    return res;
+}
+
 esp_err_t tts_engine_speak(const char *utf8_text)
 {
     if (!utf8_text || utf8_text[0] == '\0') {
@@ -1071,18 +1356,28 @@ esp_err_t tts_engine_speak(const char *utf8_text)
     s_busy = true;
     s_abort = false;
 
-    /* 1. Optional LAN neural TTS bridge (falls back to offline SD model on error) */
+    /* 1. Optional LAN neural TTS bridge (falls back to offline Flite/SD model on error) */
     if (s_cfg.use_lan_bridge) {
         if (try_lan_neural_tts(utf8_text) == ESP_OK) {
             s_busy = false;
             xSemaphoreGive(s_tts_mutex);
             return ESP_OK;
         }
-        ESP_LOGW(TAG, "LAN Neural TTS unavailable; falling back to offline SD/formant model");
+        ESP_LOGW(TAG, "LAN Neural TTS unavailable; falling back to offline TTS");
     }
 
-    /* 2. Offline synthesis: uses SD-card .p4tts PCM word units when available,
-     *    seamlessly blended with 4-formant Klatt synthesis for open vocabulary */
+    /* 2. Offline CMU Flite synthesis (SD .flitevox ClusterGen or built-in cmu_us_kal) */
+    if (s_cfg.use_flite) {
+        esp_err_t ferr = speak_with_flite(utf8_text);
+        if (ferr == ESP_OK || s_abort) {
+            s_busy = false;
+            xSemaphoreGive(s_tts_mutex);
+            return ferr;
+        }
+        ESP_LOGW(TAG, "Flite TTS failed; falling back to .p4tts formant engine");
+    }
+
+    /* 3. Offline synthesis fallback: SD-card .p4tts PCM word units + 4-formant Klatt */
     char lower[384];
     utf8_to_lower(utf8_text, lower, sizeof(lower));
     bool is_question = (strchr(lower, '?') != NULL);

@@ -7,7 +7,7 @@ Full-featured **ESP-IDF (v5.4.2+) + LVGL v9** firmware for the **Guition JC4880P
 | Subsystem | Hardware | Features & Pinout |
 |---|---|---|
 | **Display & Touch** | 4.3" 480×800 IPS **ST7701S** (2-lane MIPI-DSI) + **GT911** | Tabbed LVGL 9 UI (`Speech`, `Cam`, `Linux`, `Net`, `Sys`), PPA accel, `RST=GPIO5`, `BL=GPIO23`, `I2C SDA=7 / SCL=8` |
-| **Offline TTS (SD Card)** | **ES8311** + **NS4150** + **32 MB PSRAM** | **Swiss German (`gsw`)**, **German (`de`)**, **English (`en`)** `.p4tts` models loaded from `/sdcard/models/tts/` into PSRAM (4-formant Klatt DSP + optional baked PCM word/diphone units + built-in fallback) |
+| **Offline TTS (CMU Flite + SD Card)** | **ES8311** + **NS4150** + **32 MB PSRAM** | Embedded **CMU Flite 2.2** (built-in `cmu_us_kal` diphone voice + dynamic `/sdcard/models/tts/*.flitevox` ClusterGen voices like `cmu_us_slt.flitevox` / `cmu_us_rms.flitevox` loaded into PSRAM) plus **Swiss German (`gsw`)**, **German (`de`)**, **English (`en`)** `.p4tts` fallback models |
 | **Offline STT (SD Card)** | **ES8311** onboard mic (`16 kHz`) + **32 MB PSRAM** | Real-time VAD + live VU meter + 512-pt FFT / 26 Mel / 13 CMVN-MFCC + Sakoe-Chiba DTW recognizer loaded from `/sdcard/models/stt/<lang>.p4stt` + **touchscreen Enroll Phrase** |
 | **LAN Neural Speech Bridge** | Optional Wi-Fi toggle (`host_streamer/speech_server.py`) | Unconstrained **Whisper** (incl. Swiss German) STT + neural `edge-tts` (`de-CH-LeniNeural` / `de-DE` / `en-US`) / Piper TTS over local Wi-Fi |
 | **MIPI-CSI Camera** | 15-pin MIPI-CSI (**OV02C10** / **SC2336** / **OV5647**) | `esp_video` V4L2 capture on shared I²C, live LVGL preview, ESP32-P4 HW JPEG snapshots to `/sdcard/captures/`, and HTTP MJPEG stream at `http://<ip>:8080/stream` |

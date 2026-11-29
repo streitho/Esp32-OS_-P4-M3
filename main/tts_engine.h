@@ -25,12 +25,14 @@ typedef struct {
     uint32_t file_size_kb;
     uint32_t unit_count;
     bool loaded_from_sd;
+    bool is_flite;
 } tts_model_info_t;
 
 typedef struct {
     tts_lang_t lang;
     uint16_t pitch_hz;    /* 70 .. 260 Hz */
     uint16_t speed_pct;   /* 60 .. 170 % */
+    bool use_flite;       /* CMU Flite offline TTS (built-in cmu_us_kal + SD .flitevox) */
     bool use_lan_bridge;  /* Optional LAN neural TTS server */
     char lan_host[64];
     uint16_t lan_port;
@@ -95,10 +97,10 @@ typedef struct __attribute__((packed)) {
 
 esp_err_t tts_engine_init(void);
 
-// Scans /sdcard/models/tts/*.p4tts and populates list
+// Scans /sdcard/models/tts/ for *.flitevox and *.p4tts and populates list
 size_t tts_engine_scan_sd_models(tts_model_info_t *out_list, size_t max_items);
 
-/* Loads a .p4tts model file from SD card into PSRAM; falls back to built-in if unavailable */
+/* Loads a .flitevox or .p4tts model file from SD card into PSRAM; falls back to built-in if unavailable */
 esp_err_t tts_engine_load_model_file(const char *path);
 
 /* Switches active language and auto-loads /sdcard/models/tts/<lang>.p4tts if present */

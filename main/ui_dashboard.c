@@ -49,6 +49,7 @@ static lv_obj_t *s_tts_status_label = NULL;
 static lv_obj_t *s_pitch_label = NULL;
 static lv_obj_t *s_speed_label = NULL;
 static lv_obj_t *s_lan_speech_sw = NULL;
+static lv_obj_t *s_flite_tts_sw = NULL;
 static lv_obj_t *s_stt_vu_bar = NULL;
 static lv_obj_t *s_stt_status_label = NULL;
 static lv_obj_t *s_stt_result_label = NULL;
@@ -206,22 +207,41 @@ static void refresh_model_labels(void)
     tts_engine_get_active_model(&tmi);
     stt_engine_get_active_model(&smi);
 
-    tts_model_info_t sd_tts[6];
+    tts_model_info_t sd_tts[10];
     stt_model_info_t sd_stt[6];
-    size_t n_tts = tts_engine_scan_sd_models(sd_tts, 6);
+    size_t n_tts = tts_engine_scan_sd_models(sd_tts, 10);
     size_t n_stt = stt_engine_scan_sd_models(sd_stt, 6);
+    size_t n_flite = 0, n_p4tts = 0;
+    for (size_t i = 0; i < n_tts; i++) {
+        if (sd_tts[i].is_flite) n_flite++;
+        else n_p4tts++;
+    }
 
-    lv_label_set_text_fmt(
-        s_model_status_label,
-        "TTS: %s (%s, %lu PCM units)\n"
-        "STT: %s (%lu templates)\n"
-        "SD card: %u .p4tts  |  %u .p4stt models found",
-        tmi.name,
-        tmi.loaded_from_sd ? "SD PSRAM" : "Built-in",
-        (unsigned long)tmi.unit_count,
-        smi.filename,
-        (unsigned long)smi.template_count,
-        (unsigned)n_tts, (unsigned)n_stt);
+    if (tmi.is_flite) {
+        lv_label_set_text_fmt(
+            s_model_status_label,
+            "TTS: %s (%s, %lu Hz)\n"
+            "STT: %s (%lu templates)\n"
+            "SD card: %u .flitevox  |  %u .p4tts  |  %u .p4stt",
+            tmi.name,
+            tmi.loaded_from_sd ? "SD PSRAM" : "Built-in",
+            (unsigned long)tmi.sample_rate,
+            smi.filename,
+            (unsigned long)smi.template_count,
+            (unsigned)n_flite, (unsigned)n_p4tts, (unsigned)n_stt);
+    } else {
+        lv_label_set_text_fmt(
+            s_model_status_label,
+            "TTS: %s (%s, %lu PCM units)\n"
+            "STT: %s (%lu templates)\n"
+            "SD card: %u .flitevox  |  %u .p4tts  |  %u .p4stt",
+            tmi.name,
+            tmi.loaded_from_sd ? "SD PSRAM" : "Built-in",
+            (unsigned long)tmi.unit_count,
+            smi.filename,
+            (unsigned long)smi.template_count,
+            (unsigned)n_flite, (unsigned)n_p4tts, (unsigned)n_stt);
+    }
 }
 
 static void refresh_sd_label(void)
@@ -298,6 +318,9 @@ static void sync_speech_host_cfg(void)
     strlcpy(tcfg.lan_host, host, sizeof(tcfg.lan_host));
     tcfg.lan_port = port;
     tcfg.use_lan_bridge = s_lan_speech_sw && lv_obj_has_state(s_lan_speech_sw, LV_STATE_CHECKED);
+    if (s_flite_tts_sw) {
+        tcfg.use_flite = lv_obj_has_state(s_flite_tts_sw, LV_STATE_CHECKED);
+    }
     tts_engine_set_config(&tcfg);
 
     stt_config_t scfg;
@@ -351,6 +374,16 @@ static void on_lan_bridge_toggled(lv_event_t *e)
     app_prefs_t *p = app_prefs_get();
     p->lan_speech = s_lan_speech_sw && lv_obj_has_state(s_lan_speech_sw, LV_STATE_CHECKED);
     save_form_texts_to_prefs(true);
+}
+
+static void on_flite_tts_toggled(lv_event_t *e)
+{
+    (void)e;
+    tts_config_t cfg;
+    tts_engine_get_config(&cfg);
+    cfg.use_flite = s_flite_tts_sw && lv_obj_has_state(s_flite_tts_sw, LV_STATE_CHECKED);
+    tts_engine_set_config(&cfg);
+    refresh_model_labels();
 }
 
 static void on_pitch_changed(lv_event_t *e)
@@ -424,7 +457,7 @@ static void start_tts_speak(const char *text)
     tts_task_arg_t *arg = (tts_task_arg_t *)calloc(1, sizeof(tts_task_arg_t));
     if (!arg) return;
     strlcpy(arg->text, text, sizeof(arg->text));
-    if (xTaskCreatePinnedToCore(tts_speak_task, "tts_spk", 12288, arg, 4, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(tts_speak_task, "tts_spk", 24576, arg, 4, NULL, 1) != pdPASS) {
         free(arg);
     }
 }
@@ -1215,10 +1248,20 @@ static void build_speech_tab(lv_obj_t *tab)
     lv_obj_t *mrow = create_row(mcard);
     lv_obj_t *reload_btn = lv_button_create(mrow);
     lv_obj_add_event_cb(reload_btn, on_reload_models_clicked, LV_EVENT_CLICKED, NULL);
-    lv_label_set_text(lv_label_create(reload_btn), "Reload SD Models");
+    lv_label_set_text(lv_label_create(reload_btn), "Reload SD");
+
+    lv_obj_t *flite_lbl = lv_label_create(mrow);
+    lv_label_set_text(flite_lbl, "Flite:");
+    lv_obj_set_style_pad_top(flite_lbl, 8, 0);
+
+    s_flite_tts_sw = lv_switch_create(mrow);
+    if (tcfg.use_flite) {
+        lv_obj_add_state(s_flite_tts_sw, LV_STATE_CHECKED);
+    }
+    lv_obj_add_event_cb(s_flite_tts_sw, on_flite_tts_toggled, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *lan_lbl = lv_label_create(mrow);
-    lv_label_set_text(lan_lbl, "LAN Neural:");
+    lv_label_set_text(lan_lbl, "LAN:");
     lv_obj_set_style_pad_top(lan_lbl, 8, 0);
 
     s_lan_speech_sw = lv_switch_create(mrow);
