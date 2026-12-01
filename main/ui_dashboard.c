@@ -13,7 +13,6 @@
 #include "tts_engine.h"
 #include "ui_editor.h"
 #include "ui_python.h"
-#include "ui_ssh_term.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -130,7 +129,6 @@ static void save_form_texts_to_prefs(bool flush_now)
     if (s_tts_ta)         strlcpy(p->tts_text,    lv_textarea_get_text(s_tts_ta),         sizeof(p->tts_text));
     ui_editor_sync_prefs();
     ui_python_sync_prefs();
-    ui_ssh_term_sync_prefs();
     if (flush_now) {
         app_prefs_save();
     } else {
@@ -883,7 +881,6 @@ static void on_rotate_clicked(lv_event_t *e)
     (void)e;
     s_rotation = (lv_display_rotation_t)((s_rotation + 1) % 4);
     lv_display_set_rotation(lv_display_get_default(), s_rotation);
-    ui_ssh_term_on_rotation(s_rotation);
     app_prefs_get()->rotation = (uint8_t)s_rotation;
     app_prefs_save();
 }
@@ -1154,22 +1151,13 @@ static void on_tab_changed(lv_event_t *e)
 static bool on_usb_shortcut_cb(board_usb_shortcut_t shortcut)
 {
     if (shortcut == BOARD_USB_SHORTCUT_TAB) {
-        return ui_python_handle_tab() || ui_ssh_term_handle_tab();
+        return ui_python_handle_tab();
     }
     if (shortcut == BOARD_USB_SHORTCUT_CTRL_S) {
         return ui_editor_save_now();
     }
     if (shortcut == BOARD_USB_SHORTCUT_CTRL_ENTER) {
-        return ui_python_handle_run_shortcut() || ui_ssh_term_handle_run_shortcut();
-    }
-    if (shortcut == BOARD_USB_SHORTCUT_CTRL_C) {
-        return ui_ssh_term_handle_ctrl(0x03);
-    }
-    if (shortcut == BOARD_USB_SHORTCUT_CTRL_D) {
-        return ui_ssh_term_handle_ctrl(0x04);
-    }
-    if (shortcut == BOARD_USB_SHORTCUT_CTRL_L) {
-        return ui_ssh_term_handle_ctrl(0x0c);
+        return ui_python_handle_run_shortcut();
     }
     return false;
 }
@@ -1739,7 +1727,7 @@ void ui_dashboard_create(lv_display_t *disp)
     lv_label_set_text(s_sys_label, "Initializing telemetry...");
     lv_obj_set_style_text_color(s_sys_label, lv_color_hex(0x94A3B8), 0);
 
-    /* Main 8-Tab Interface */
+    /* Main 7-Tab Interface */
     s_tabview = lv_tabview_create(scr);
     lv_tabview_set_tab_bar_size(s_tabview, 42);
     lv_obj_set_width(s_tabview, LV_PCT(100));
@@ -1752,7 +1740,6 @@ void ui_dashboard_create(lv_display_t *disp)
     lv_obj_t *tab_linux  = lv_tabview_add_tab(s_tabview, "Linux");
     lv_obj_t *tab_notes  = lv_tabview_add_tab(s_tabview, "Notes");
     lv_obj_t *tab_py     = lv_tabview_add_tab(s_tabview, "Py");
-    lv_obj_t *tab_ssh    = lv_tabview_add_tab(s_tabview, "SSH");
     lv_obj_t *tab_net    = lv_tabview_add_tab(s_tabview, "Net");
     lv_obj_t *tab_sys    = lv_tabview_add_tab(s_tabview, "Sys");
 
@@ -1761,14 +1748,12 @@ void ui_dashboard_create(lv_display_t *disp)
     build_linux_tab(tab_linux);
     ui_editor_build_tab(tab_notes, on_ta_keyboard_event, on_editor_run_py);
     ui_python_build_tab(tab_py, on_ta_keyboard_event);
-    ui_ssh_term_build_tab(tab_ssh, on_ta_keyboard_event);
-    ui_ssh_term_on_rotation(s_rotation);
     build_network_tab(tab_net);
     build_system_tab(tab_sys);
 
     sync_speech_host_cfg();
 
-    if (prefs->active_tab < 8) {
+    if (prefs->active_tab < 7) {
         lv_tabview_set_active(s_tabview, prefs->active_tab, LV_ANIM_OFF);
     }
 

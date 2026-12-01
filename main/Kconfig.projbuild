@@ -36,19 +36,6 @@ menu "JC4880P443C Firmware Configuration"
         range 1024 65535
         default 5909
 
-    config STARTER_SSH_HOST
-        string "Default SSH Terminal Host IP"
-        default "192.168.1.100"
-
-    config STARTER_SSH_PORT
-        int "Default SSH Terminal TCP Port"
-        range 1 65535
-        default 22
-
-    config STARTER_SSH_USER
-        string "Default SSH Terminal Username"
-        default "pi"
-
     config STARTER_SPEECH_HOST
         string "Optional LAN Neural Speech Server IP (Whisper STT + Neural TTS)"
         default "192.168.1.100"
